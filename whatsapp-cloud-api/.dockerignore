@@ -3,6 +3,7 @@
 !package-lock.json
 !commercial-plans.json
 !server.js
+!reservation-assistant.js
 !native-automation.js
 !chat.js
 !quiet-hours.js

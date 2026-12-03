@@ -8,7 +8,13 @@ const express = require("express");
 const axios = require("axios");
 const cors = require("cors");
 const commercialPlans = require("./commercial-plans.json");
-const { extractChatEvents, createChatStore, installChatRoutes } = require("./chat");
+const { extractChatEvents, createChatStore, installChatRoutes, sendChatReply } = require("./chat");
+const {
+  readAssistantConfig,
+  createAssistantStore,
+  createAssistantAnswer,
+  startAssistantWorker,
+} = require("./reservation-assistant");
 const { createPublicBooking, installPublicBookingRoutes } = require("./public-booking");
 const {
   createNativeAutomation,
@@ -46,6 +52,7 @@ function readConfig(env = process.env) {
     host: env.HOST || "0.0.0.0",
     production: env.NODE_ENV === "production",
     dbMode: env.DB_MODE || "postgres",
+    assistant: readAssistantConfig(env),
     databaseUrl: env.DATABASE_URL,
     pgCA: env.PG_CA_CERT,
     pgPoolMax: env.PG_POOL_MAX,
@@ -800,6 +807,11 @@ function createPostgresDb(config, poolOverride) {
       await pool.query("SELECT company_id FROM whatsapp_cloud.automation_keys LIMIT 0");
       await pool.query("SELECT id FROM whatsapp_cloud.jobs LIMIT 0");
       await pool.query("SELECT id FROM whatsapp_cloud.chat_messages LIMIT 0");
+      if (db.assistant) {
+        await pool.query("SELECT id FROM whatsapp_cloud.whatsapp_chat_history LIMIT 0");
+        await pool.query("SELECT company_id FROM whatsapp_cloud.whatsapp_handoff LIMIT 0");
+        await pool.query("SELECT section_key FROM whatsapp_cloud.saas_knowledge_base LIMIT 0");
+      }
     },
     async close() {
       await pool.end();
@@ -807,6 +819,14 @@ function createPostgresDb(config, poolOverride) {
   };
   db.onboarding = createPostgresOnboarding(pool, tx);
   db.publicBooking = createPublicBooking({ pool });
+  if (config.assistant) {
+    db.assistant = createAssistantStore({
+      pool,
+      scope: config.assistant,
+      encrypt: (text) => encryptToken(text, config.encryptionKey),
+      decrypt: (envelope) => decryptToken(envelope, config.encryptionKey),
+    });
+  }
   db.chat = createChatStore({
     pool,
     tx,
@@ -816,6 +836,7 @@ function createPostgresDb(config, poolOverride) {
     HttpError,
     findCompany: (...args) => db.companies.findOne(...args),
     validateCompany,
+    assistant: db.assistant,
   });
   db.automation = createPostgresAutomation(pool, tx);
   db.native = createNativeAutomation({
@@ -2384,7 +2405,8 @@ function createApp({
       res.status(503).json({ status: "unavailable" });
     }
   });
-  app.get("/webhook", (req, res) => {
+  const webhookPaths = ["/webhook", "/api/webhook"];
+  app.get(webhookPaths, (req, res) => {
     if (
       req.query["hub.mode"] !== "subscribe" ||
       !equalSecret(req.query["hub.verify_token"], config.verifyToken)
@@ -2402,7 +2424,7 @@ function createApp({
   });
   // Debe ir ANTES de express.json: la firma corresponde a los bytes originales.
   app.post(
-    "/webhook",
+    webhookPaths,
     express.raw({ type: "application/json", limit: "5mb", inflate: false }),
     async (req, res) => {
       if (!verifyWebhook(req.body, req.get("X-Hub-Signature-256"), config.appSecret))
@@ -2648,6 +2670,24 @@ async function startServer() {
     throw error;
   }
   const stopWorker = startWorker(db, config.buttonSecret);
+  const stopAssistant = db.assistant
+    ? startAssistantWorker({
+        db,
+        answer: createAssistantAnswer(config.assistant),
+        send: (reserved, text) =>
+          sendChatReply({
+            db,
+            config,
+            http: axios,
+            HttpError,
+            logger: console,
+            decryptToken,
+            reserved,
+            text,
+          }),
+        logger: console,
+      })
+    : async () => {};
   const stopAutomation = db.native
     ? startAutomationWorker({
         db,
@@ -2665,6 +2705,7 @@ async function startServer() {
     await Promise.all([
       new Promise((resolve) => server.close(resolve)),
       stopWorker(),
+      stopAssistant(),
       stopAutomation(),
     ]);
     await db.close();

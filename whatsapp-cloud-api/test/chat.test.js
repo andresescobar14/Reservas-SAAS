@@ -4,8 +4,13 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { PGlite } = require("@electric-sql/pglite");
-const { createPostgresDb, createApp, encryptToken, HttpError } = require("../server");
-const { extractChatEvents } = require("../chat");
+const { createPostgresDb, createApp, encryptToken, decryptToken, HttpError } = require("../server");
+const { extractChatEvents, sendChatReply } = require("../chat");
+const {
+  createAssistantAnswer,
+  readAssistantConfig,
+  runAssistantJob,
+} = require("../reservation-assistant");
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const OWNER = "11111111-1111-4111-8111-111111111111",
@@ -13,7 +18,7 @@ const OWNER = "11111111-1111-4111-8111-111111111111",
 const PHONE = "584121111111",
   NUMBER = "1357561000784853",
   SECOND = "123456789012345";
-async function fixture(t) {
+async function fixture(t, assistant) {
   const sql = new PGlite();
   await sql.waitReady;
   t.after(() => sql.close());
@@ -29,6 +34,7 @@ async function fixture(t) {
       "automation.sql",
       "native-automation.sql",
       "chat.sql",
+      ...(assistant ? ["reservation-assistant.sql"] : []),
     ])
       await sql.exec(
         fs
@@ -49,7 +55,15 @@ async function fixture(t) {
     origins: ["http://localhost:3000"],
     supabaseUrl: "https://test.supabase.co",
     supabaseKey: "public-test-key",
+    assistant,
   };
+  if (assistant) {
+    await sql.query("update public.companies set internal_owner_access=true where id=$1", [A]);
+    await sql.exec(`insert into whatsapp_cloud.saas_knowledge_base(section_key,title,content,is_active) values
+      ('esencial','Plan Esencial','Agenda y recordatorios por $599 MXN al mes.',true),
+      ('pro','Plan Pro','Incluye asistente por $899 MXN al mes.',true),
+      ('retirado','Precio anterior','El precio era $499 MXN.',false)`);
+  }
   await sql.query(
     `insert into whatsapp_cloud.companies(company_id,whatsapp_token_oficial,whatsapp_phone_id,whatsapp_acceso_aprobado,connection_state) values($1,$3,$4,true,'CONNECTED'),($2,$3,$5,true,'CONNECTED')`,
     [A, B, encryptToken("private-token", config.encryptionKey), NUMBER, SECOND],
@@ -121,6 +135,157 @@ async function fixture(t) {
   const company = () => db.companies.findOne({ company_id: A, owner_id: OWNER });
   return { sql, db, query, config, http, calls, base, api, inbound, company };
 }
+
+test("el asistente permanece desactivado mientras falte la configuración completa", () => {
+  const env = {
+    ASSISTANT_ENABLED: "true",
+    ASSISTANT_COMPANY_ID: A,
+    ASSISTANT_PHONE_ID: NUMBER,
+    ASSISTANT_BUSINESS_PHONE: "+584229999999",
+  };
+  assert.equal(readAssistantConfig(env), null);
+  assert.equal(
+    readAssistantConfig({ ...env, GEMINI_API_KEY: "test", ASSISTANT_ENABLED: "false" }),
+    null,
+  );
+  assert.equal(
+    readAssistantConfig({ ...env, GEMINI_API_KEY: "test" }).model,
+    "gemini-3.5-flash-lite",
+  );
+});
+
+test("webhook comercial: persistencia, precios vigentes, respuesta simulada y atención humana", async (t) => {
+  const assistant = {
+    companyId: A,
+    phoneId: NUMBER,
+    businessPhone: "584229999999",
+    model: "gemini-3.5-flash-lite",
+    apiKey: "test-key",
+  };
+  const f = await fixture(t, assistant);
+  const request = [];
+  const options = {
+    db: f.db,
+    answer: createAssistantAnswer(assistant, async (url, input) => {
+      request.push({ url, body: JSON.parse(input.body) });
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                { text: '{"text":"Esencial incluye agenda y recordatorios.","handoff":false}' },
+              ],
+            },
+          },
+        ],
+      });
+    }),
+    send: (reserved, text) =>
+      sendChatReply({
+        db: f.db,
+        config: f.config,
+        http: f.http,
+        HttpError,
+        logger: { error() {} },
+        decryptToken,
+        reserved,
+        text,
+      }),
+  };
+  const sendWebhook = async (message, phoneId = NUMBER, signature = true) => {
+    const raw = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              field: "messages",
+              value: {
+                metadata: { phone_number_id: phoneId },
+                messages: [
+                  {
+                    from: PHONE,
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                    ...message,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const mac = crypto.createHmac("sha256", f.config.appSecret).update(raw).digest("hex");
+    return (
+      await fetch(`${f.base}/api/webhook`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Hub-Signature-256": `sha256=${signature ? mac : "invalid"}`,
+        },
+        body: raw,
+      })
+    ).status;
+  };
+  const text = (id, body) => ({ id: `wamid.${id}`, type: "text", text: { body } });
+  const pricing = text("pricing", "¿Qué precios tienen?");
+  assert.equal(await sendWebhook(pricing, NUMBER, false), 403);
+  assert.equal(await sendWebhook(pricing), 200);
+  assert.equal(await sendWebhook(pricing), 200);
+  assert.equal(await sendWebhook(text("other", "Hola"), SECOND), 200);
+  assert.equal(
+    await sendWebhook({ id: "wamid.button", type: "button", button: { text: "Confirmar" } }),
+    200,
+  );
+  assert.equal(await runAssistantJob(options), true);
+  assert.equal(await runAssistantJob(options), false);
+  assert.equal(f.calls.length, 1);
+  assert.equal(request.length, 0);
+  assert.match(f.calls[0].body.text.body, /\$599 MXN/);
+  assert.match(f.calls[0].body.text.body, /\$899 MXN/);
+  assert.doesNotMatch(f.calls[0].body.text.body, /499/);
+
+  // Avanzar el reloj de la cuota del chat sin hacer dormir la prueba.
+  const clearThrottle = () =>
+    f.query(
+      "update whatsapp_cloud.chat_messages set created_at=now()-interval '2 seconds' where direction='outgoing'",
+    );
+  await clearThrottle();
+  assert.equal(
+    await sendWebhook(text("features", "¿Tienen calendario? Mi correo es ana@example.com")),
+    200,
+  );
+  assert.equal(await runAssistantJob(options), true);
+  assert.equal(request.length, 1);
+  assert.match(request[0].url, /models\/gemini-3\.5-flash-lite:generateContent$/);
+  assert.doesNotMatch(JSON.stringify(request[0].body), /ana@example.com|499/);
+  assert.equal(f.calls[1].body.text.body, "Esencial incluye agenda y recordatorios.");
+
+  await clearThrottle();
+  assert.equal(await sendWebhook(text("purchase", "Quiero contratar")), 200);
+  assert.equal(await runAssistantJob(options), true);
+  assert.match(f.calls[2].body.text.body, /persona del equipo/);
+  assert.equal(
+    (await f.query("select human_mode,reason from whatsapp_cloud.whatsapp_handoff")).rows[0].reason,
+    "requested",
+  );
+  assert.equal(await sendWebhook(text("followup", "¿Me pueden ayudar?")), 200);
+  assert.equal(await runAssistantJob(options), true);
+  assert.equal(f.calls.length, 3);
+  assert.equal(request.length, 1);
+  assert.equal(
+    (
+      await f.query(
+        "select state from whatsapp_cloud.whatsapp_chat_history where message_id='wamid.followup'",
+      )
+    ).rows[0].state,
+    "skipped",
+  );
+  const conversation = (await f.api(A)).data.conversations[0];
+  assert.equal(conversation.humanMode, true);
+  const thread = await f.api(`${A}/${conversation.id}`);
+  assert.ok(thread.data.messages.some((message) => message.body === "¿Me pueden ayudar?"));
+});
 test("bandeja real: captura cifrada, deduplicación, permisos y aislamiento de números/empresas", async (t) => {
   const f = await fixture(t),
     event = f.inbound();

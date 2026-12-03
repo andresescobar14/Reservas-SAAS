@@ -757,6 +757,11 @@ export function InboxWorkspace({
                           </span>
                         )}
                       </span>
+                      {c.humanMode && (
+                        <span className="mr-2 mt-2 inline-flex text-[10px] font-medium text-amber-800">
+                          Atención humana
+                        </span>
+                      )}
                       {!serviceWindow(c.lastInboundAt, now).open && (
                         <span className="mt-2 inline-flex items-center gap-1 text-[10px] text-muted-foreground">
                           <FileText size={10} /> Requiere plantilla

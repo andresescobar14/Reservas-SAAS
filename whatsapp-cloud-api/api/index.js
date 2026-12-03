@@ -22,7 +22,7 @@ const axios = require("axios");
 let state;
 function init() {
   if (state) return state;
-  const config = readConfig({ PG_POOL_MAX: "3", ...process.env });
+  const config = readConfig({ PG_POOL_MAX: "3", ...process.env, ASSISTANT_ENABLED: "false" });
   const db = config.dbMode === "mock" ? createMockDb() : createPostgresDb(config);
   const app = createApp({ config, db });
   state = { config, db, app, lastCleanup: 0, running: null };

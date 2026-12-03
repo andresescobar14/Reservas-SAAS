@@ -13,6 +13,7 @@ export type InboxConversation = {
   name: string;
   phone: string;
   unread: number;
+  humanMode?: boolean;
   lastInboundAt: string | null;
   messages: InboxMessage[];
   appointment: {
