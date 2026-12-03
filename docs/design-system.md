@@ -16,9 +16,9 @@ La referencia compartida por el usuario es Reflect Notes. Se adapta su composici
 
 ## Componentes
 
-`components/marketing/site-header.tsx` define la navegación pública adaptable. `product-preview.tsx` presenta datos ficticios y enlaza a la demo. `pricing-section.tsx` muestra la prueba gratuita y Reserva Pro, con preguntas desplegables nativas y enlaces reales a registro.
+`components/marketing/site-header.tsx` define la navegación pública adaptable. `product-preview.tsx` presenta datos ficticios y enlaza a la demo. `app/page.tsx` muestra los planes y enlaza a la reserva de una demostración.
 
-Los importes están centralizados en `lib/pricing.ts`: 14 días de prueba y $499 MXN al mes. La landing y la pantalla de suscripción comparten esa configuración. Son importes de presentación; no activan cobros ni modifican suscripciones. El checkout y su webhook firmado deben aplicar el mismo precio antes de habilitar pagos reales.
+La landing y la pantalla de suscripción comparten los importes de `lib/pricing.ts`. Esencial cuesta $599 MXN al mes y Pro con Agente de IA cuesta $899 MXN al mes. El checkout y su webhook firmado deben aplicar el mismo precio antes de habilitar pagos reales.
 
 La tabla de clientes utiliza el componente oficial `table` de shadcn, con caption accesible y desplazamiento horizontal en pantallas pequeñas. Los controles de formulario y notificaciones comparten los tokens globales.
 

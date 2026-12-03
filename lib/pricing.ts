@@ -1,23 +1,30 @@
 // Importes de presentación. La activación del plan depende de un pago validado en backend.
 export const pricing = {
-  trialDays: 14,
-  monthlyAmount: 499,
   currency: "MXN",
   period: "mes",
 } as const;
 
-export const trialFeatures = [
-  "Calendario semanal y mensual",
-  "Registro y gestión de reservas",
-  "Directorio e historial de clientes",
-  "Un espacio privado para tu negocio",
-  "Verificación de correo opcional",
+const essentialFeatures = [
+  "Agenda y directorio de clientes",
+  "Confirmaciones y recordatorios por WhatsApp",
+  "Hasta 600 citas con avisos y 1,200 mensajes automáticos al mes",
 ] as const;
 
-export const monthlyFeatures = [
-  "Agenda y directorio de clientes",
-  "Acceso continuo a tu agenda",
-  "Reservas y clientes en un solo lugar",
-  "Historial de citas siempre a mano",
-  "Una suscripción para tu negocio",
+export const commercialPlans = [
+  {
+    id: "esencial",
+    name: "Esencial",
+    monthlyAmount: 599,
+    features: essentialFeatures,
+  },
+  {
+    id: "pro",
+    name: "Pro con Agente de IA",
+    monthlyAmount: 899,
+    features: [
+      "Todo lo de Esencial",
+      "Asistente configurado con los precios, servicios y horarios de tu negocio",
+      "Respuestas a las preguntas frecuentes de tus clientes por WhatsApp",
+    ],
+  },
 ] as const;

@@ -1,6 +1,7 @@
 *
 !package.json
 !package-lock.json
+!commercial-plans.json
 !server.js
 !native-automation.js
 !chat.js

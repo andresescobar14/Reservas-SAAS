@@ -1,0 +1,5 @@
+{
+  "TRIAL": { "priceMXN": 0, "limit": 35, "trialDays": 7 },
+  "PRO": { "priceMXN": 599, "limit": 1200 },
+  "PREMIUM": { "priceMXN": 899, "limit": 2500 }
+}

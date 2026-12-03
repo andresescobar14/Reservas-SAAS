@@ -18,13 +18,15 @@ La configuración local `.env`, excluida de Git, usa el puerto 3002 y contiene c
 
 **Infraestructura desplegada y conectada a Supabase.** La migración `schema.sql` y los permisos `runtime-role.sql` están aplicados en el Supabase real. El servicio [WhatsApp Cloud API](https://whatsapp-cloud-api-production-de1d.up.railway.app/health) devuelve HTTP 200 con PostgreSQL; el webhook es `https://whatsapp-cloud-api-production-de1d.up.railway.app/webhook`. Meta verificó la URL con HTTP 200. **Los recordatorios de producción siguen pendientes del número oficial, token permanente, plantilla aprobada y publicación de la app. No se han enviado recordatorios desde este backend.** El motor anterior `whatsapp-engine/` y su pantalla QR son independientes; este servicio utiliza la API oficial y no genera códigos QR.
 
-Estas reglas corresponden al nuevo backend de WhatsApp. La landing, el checkout y la prueba general del dashboard aún tienen el modelo anterior; no se han migrado precios ni cobrado suscripciones.
+El catálogo de `commercial-plans.json` corresponde a las cuotas del backend de WhatsApp. La prueba general del dashboard tiene su propio periodo. El checkout y su webhook de pagos siguen pendientes.
 
 | Plan    | Precio       | Cuota                | Requisitos                         |
 | ------- | ------------ | -------------------- | ---------------------------------- |
 | TRIAL   | Gratis       | 35 en toda la prueba | 7 días, ACTIVO y aprobación manual |
-| PRO     | $599 MXN/mes | 1,000 al mes         | ACTIVO y suscripción vigente       |
-| PREMIUM | $999 MXN/mes | 2,500 al mes         | ACTIVO y suscripción vigente       |
+| PRO     | $599 MXN/mes | 1,200 al mes         | ACTIVO y suscripción vigente       |
+| PREMIUM | $899 MXN/mes | 2,500 al mes         | ACTIVO y suscripción vigente       |
+
+En instalaciones existentes, publica el backend actualizado antes de ejecutar `commercial-plans.sql` en PostgreSQL 17 o posterior. El backend acepta temporalmente la cuota anterior de PRO. La migración actualiza los importes y las cuotas de las empresas existentes y conserva el consumo registrado.
 
 ## Instalar y probar
 

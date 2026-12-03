@@ -5,8 +5,7 @@ import { Button } from "@/components/ui/button";
 import { requireCompany } from "@/lib/tenant";
 import { hasActiveSubscription, trialDaysRemaining } from "@/lib/subscription";
 import { signOut } from "@/app/actions/auth";
-import { pricing } from "@/lib/pricing";
-import { brand } from "@/lib/brand";
+import { commercialPlans, pricing } from "@/lib/pricing";
 
 export default async function SubscriptionPage() {
   const { company } = await requireCompany();
@@ -35,10 +34,12 @@ export default async function SubscriptionPage() {
       <div className="pricing-glow mt-7 w-full rounded-2xl px-6 py-7">
         <div className="relative z-10">
           <h2 className="text-xl font-medium">
-            {company.internal_owner_access ? "Cuenta del propietario" : brand.proPlan}
+            {company.internal_owner_access ? "Cuenta del propietario" : "Planes de Reservas"}
           </h2>
           <p className="mt-3 text-4xl font-medium text-slate-900">
-            {company.internal_owner_access ? "Sin límite interno" : `$${pricing.monthlyAmount}`}
+            {company.internal_owner_access
+              ? "Sin límite interno"
+              : `Desde $${commercialPlans[0].monthlyAmount}`}
             {!company.internal_owner_access && (
               <span className="ml-2 text-base font-normal text-slate-600">
                 {pricing.currency} / {pricing.period}
@@ -48,8 +49,16 @@ export default async function SubscriptionPage() {
           <p className="mt-3 text-base leading-7 text-slate-600">
             {company.internal_owner_access
               ? "Las tarifas y los límites de Meta siguen aplicándose al uso de WhatsApp."
-              : `${pricing.trialDays} días gratis para empezar. Una agenda más simple para tu negocio.`}
+              : "Instalación gratuita en ambos planes."}
           </p>
+          {!company.internal_owner_access && (
+            <Link
+              href="/#precios"
+              className="mt-3 inline-block font-medium text-emerald-700 underline"
+            >
+              Ver planes y precios
+            </Link>
+          )}
         </div>
       </div>
       <div className="mt-7 w-full space-y-3 rounded-xl border border-slate-200 p-6 text-left">

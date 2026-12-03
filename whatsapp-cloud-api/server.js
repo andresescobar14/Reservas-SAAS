@@ -7,6 +7,7 @@ const path = require("node:path");
 const express = require("express");
 const axios = require("axios");
 const cors = require("cors");
+const commercialPlans = require("./commercial-plans.json");
 const { extractChatEvents, createChatStore, installChatRoutes } = require("./chat");
 const { createPublicBooking, installPublicBookingRoutes } = require("./public-booking");
 const {
@@ -18,9 +19,9 @@ const {
 require("dotenv").config({ path: path.join(__dirname, ".env"), quiet: true });
 
 const PLANS = Object.freeze({
-  TRIAL: Object.freeze({ priceMXN: 0, limit: 35, trialDays: 7 }),
-  PRO: Object.freeze({ priceMXN: 599, limit: 1000 }),
-  PREMIUM: Object.freeze({ priceMXN: 999, limit: 2500 }),
+  TRIAL: Object.freeze(commercialPlans.TRIAL),
+  PRO: Object.freeze(commercialPlans.PRO),
+  PREMIUM: Object.freeze(commercialPlans.PREMIUM),
 });
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
@@ -176,9 +177,15 @@ function validateCompany(company, now = new Date()) {
       "La suscripción venció. Renueva tu plan para enviar recordatorios.",
     );
   }
-  if (Number(company.limite_mensajes) !== plan.limit)
+  if (!configuredQuota(company, plan))
     fail(403, "INVALID_QUOTA", "El límite del plan no está configurado correctamente.");
   return plan;
+}
+function configuredQuota(company, plan) {
+  const limit = Number(company.limite_mensajes);
+  // Durante el despliegue, las empresas PRO conservan su cuota hasta aplicar commercial-plans.sql.
+  if (limit === plan?.limit || (company.plan_actual === "PRO" && limit === 1000)) return limit;
+  return 0;
 }
 function quotaError(plan) {
   return new HttpError(
@@ -2497,10 +2504,11 @@ function createApp({
           : null,
       };
       if (company) {
-        response.plan = PLANS[company.plan_actual] ? company.plan_actual : null;
+        const plan = PLANS[company.plan_actual];
+        response.plan = plan ? company.plan_actual : null;
         response.sent = Number(company.mensajes_enviados_mes) || 0;
         response.unlimited = company.internal_owner_access === true;
-        response.limit = response.unlimited ? null : PLANS[company.plan_actual]?.limit || 0;
+        response.limit = response.unlimited ? null : configuredQuota(company, plan);
         response.period = periodFor(company);
         response.checks.credentials = Boolean(
           company.whatsapp_token_oficial &&

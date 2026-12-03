@@ -15,10 +15,10 @@ create table if not exists whatsapp_cloud.companies (
   template_approved boolean not null default false,
   mensajes_enviados_mes integer not null default 0 check (mensajes_enviados_mes>=0),
   limite_mensajes integer generated always as (
-    case plan_actual when 'TRIAL' then 35 when 'PRO' then 1000 when 'PREMIUM' then 2500 end
+    case plan_actual when 'TRIAL' then 35 when 'PRO' then 1200 when 'PREMIUM' then 2500 end
   ) stored,
   precio_mxn integer generated always as (
-    case plan_actual when 'TRIAL' then 0 when 'PRO' then 599 when 'PREMIUM' then 999 end
+    case plan_actual when 'TRIAL' then 0 when 'PRO' then 599 when 'PREMIUM' then 899 end
   ) stored,
   trial_started_at timestamptz not null default now(),
   trial_ends_at timestamptz not null default (now()+interval '7 days'),

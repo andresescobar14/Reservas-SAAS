@@ -212,7 +212,7 @@ test("estado muestra revisión y alta pendiente sin permitir envíos", async (t)
 test("planes exactos, expiración y aprobación manual obligatoria", () => {
   assert.deepEqual(
     Object.fromEntries(Object.entries(PLANS).map(([p, x]) => [p, [x.priceMXN, x.limit]])),
-    { TRIAL: [0, 35], PRO: [599, 1000], PREMIUM: [999, 2500] },
+    { TRIAL: [0, 35], PRO: [599, 1200], PREMIUM: [899, 2500] },
   );
   assert.throws(() => validateCompany(company({ whatsapp_acceso_aprobado: false })), {
     status: 403,
@@ -386,6 +386,7 @@ test("solicitudes simultáneas respetan la última unidad de cuota", async (t) =
 test("PRO y PREMIUM bloquean su cuota y empiezan un nuevo bucket cada mes", async (t) => {
   for (const [plan, limit] of [
     ["PRO", 1000],
+    ["PRO", 1200],
     ["PREMIUM", 2500],
   ]) {
     const period = periodFor(company({ plan_actual: plan }));
@@ -412,6 +413,38 @@ test("PRO y PREMIUM bloquean su cuota y empiezan un nuevo bucket cada mes", asyn
     assert.equal((await nextMonth.send()).status, 200);
     assert.equal(nextMonth.db.data.companies.get(COMPANY).mensajes_enviados_mes, 1);
   }
+});
+test("la migración comercial actualiza empresas existentes sin reiniciar su consumo", async (t) => {
+  const { PGlite } = require("@electric-sql/pglite");
+  const sql = new PGlite();
+  t.after(() => sql.close());
+  await sql.exec(`
+    create schema whatsapp_cloud;
+    create table whatsapp_cloud.companies (
+      plan_actual text primary key,
+      mensajes_enviados_mes integer,
+      limite_mensajes integer generated always as (
+        case plan_actual when 'TRIAL' then 35 when 'PRO' then 1000 when 'PREMIUM' then 2500 end
+      ) stored,
+      precio_mxn integer generated always as (
+        case plan_actual when 'TRIAL' then 0 when 'PRO' then 599 when 'PREMIUM' then 999 end
+      ) stored
+    );
+    insert into whatsapp_cloud.companies(plan_actual, mensajes_enviados_mes)
+      values ('TRIAL', 5), ('PRO', 50), ('PREMIUM', 100);
+  `);
+  const migration = fs.readFileSync(path.join(__dirname, "../commercial-plans.sql"), "utf8");
+  await sql.exec(migration);
+  await sql.exec(migration);
+  const { rows } = await sql.query(`
+    select plan_actual, mensajes_enviados_mes, limite_mensajes, precio_mxn
+    from whatsapp_cloud.companies order by plan_actual
+  `);
+  assert.deepEqual(rows, [
+    { plan_actual: "PREMIUM", mensajes_enviados_mes: 100, limite_mensajes: 2500, precio_mxn: 899 },
+    { plan_actual: "PRO", mensajes_enviados_mes: 50, limite_mensajes: 1200, precio_mxn: 599 },
+    { plan_actual: "TRIAL", mensajes_enviados_mes: 5, limite_mensajes: 35, precio_mxn: 0 },
+  ]);
 });
 test("el mismo paciente en dos empresas nunca mezcla sus citas ni tokens", async (t) => {
   const db = fixture(),
