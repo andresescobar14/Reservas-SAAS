@@ -77,7 +77,7 @@ const paymentSelection =
 const asksForDetails =
   /\b(?:pasa(?:me)?|pasas|pasar|pase|comparte(?:me)?|envia(?:me)?|enviar|mande|da(?:me)?|dar|manda(?:me)?)\s+(?:(?:me|por favor)\s+)?(?:(?:los|tus|sus)\s+)?datos\b/;
 const barePaymentMethod =
-  /^(?:el |la |por |con )?(?:pago movil|banesco|transferencia(?: bancaria)?(?: en mexico)?|banorte|spei|clabe|paypal|binance)$/;
+  /^(?:el |la |por |con )?(?:pago movil|banesco|transferencia(?: bancaria)?(?: (?:en )?mexico)?|banorte|spei|clabe|paypal|binance)$/;
 const receiptWords = /\b(?:comprobantes?|recibos?|voucher)\b/i;
 const receiptMessage =
   /\b(?:envi[eé]|adjunt[eé]|mand[eé]|anex[eé]|adjunto|anexo|aqu[ií]\s+(?:est[aá]|va))(?=\s|[,:.!?]|$).{0,65}\b(?:comprobante|recibo|voucher)\b/i;
@@ -189,7 +189,9 @@ function planDecision(text, precedingReply) {
   const acceptsOffer = /^(?:si|si por favor|correcto|confirmo|de acuerdo)$/.test(words);
   const offer = acceptsOffer ? normalizeWords(precedingReply) : "";
   const confirmationQuestion =
-    /\b(?:quieres|deseas|confirmas|activamos|te activo|te gustaria)\b/.test(offer);
+    /\b(?:(?:quieres|deseas|te gustaria)\s+(?:activar|contratar|elegir|pagar)\b|(?:confirmas|activamos|te activo)\s+(?:el |la )?(?:plan )?(?:esencial|pro|el de)\b)/.test(
+      offer,
+    );
   const candidate = confirmationQuestion ? offer : words;
   const essential = /\b(?:esencial|599)\b/.test(candidate);
   const pro = /\b(?:pro|899)\b/.test(candidate);

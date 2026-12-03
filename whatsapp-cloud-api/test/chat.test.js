@@ -509,6 +509,13 @@ test("una confirmación contextual del plan evita volver a pedirlo en el cobro",
     unconfirmed.text,
     /¿Cuál plan deseas activar: el Plan Esencial \(\$599 MXN\/mes\) o el Plan Pro con Agente de IA \(\$899 MXN\/mes\)\?/,
   );
+  recent[0].body_encrypted = JSON.stringify("Sí, por favor");
+  recent[1].body_encrypted = JSON.stringify("¿Quieres saber más del Plan Pro?");
+  const informationOnly = await answer(
+    { text: "Pásame los datos del pago móvil", recent, details },
+    (value) => value,
+  );
+  assert.match(informationOnly.text, /¿Cuál plan deseas activar/);
 });
 
 test("descarta del historial y de la respuesta las instrucciones copiadas por el proveedor", async () => {
