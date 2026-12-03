@@ -51,15 +51,15 @@ const paymentMethods = [
   {
     key: "pago_movil_ve",
     name: "pago móvil (Venezuela, Banesco)",
-    pattern: /\b(?:pago m[oó]vil|banesco)\b/i,
+    pattern: /\b(?:pago movil|banesco)\b/,
   },
   {
     key: "pago_clabe_mx",
     name: "transferencia bancaria en México (Banorte)",
-    pattern: /\b(?:transferencias?|spei|clabe|banorte)\b/i,
+    pattern: /\b(?:transferencias?|spei|clabe|banorte)\b/,
   },
-  { key: "pago_binance", name: "Binance", pattern: /\bbinance\b/i },
-  { key: "pago_paypal", name: "PayPal", pattern: /\bpaypal\b/i },
+  { key: "pago_binance", name: "Binance", pattern: /\bbinance\b/ },
+  { key: "pago_paypal", name: "PayPal", pattern: /\bpay ?pal\b/ },
 ];
 const paymentDetailKeys = paymentMethods.map(({ key }) => key);
 const paymentDetailsHeading = "Datos de pago de Reservas - Codesc";
@@ -71,13 +71,15 @@ const paymentList = `Aceptamos ${paymentMethods
   .join(", ")} y ${paymentMethods.at(-1).name}.`;
 const paymentIntent = /\b(?:pagos?|pagar|tarjeta|efectivo|datos (?:bancarios|de cobro))\b/i;
 const paymentDetailsIntent =
-  /\b(?:(?:c[oó]mo|d[oó]nde)\s+(?:(?:puedo|debo)\s+)?(?:pagar|transfiero|transferir|hago el pago|pago)|datos (?:de pago|bancarios|de cobro|para pagar)|clabe|paypal\.me|id (?:de )?binance|(?:n[uú]mero|cuenta|enlace)\s+(?:de |para )?(?:pago|transferencia|paypal|binance))\b/i;
+  /\b(?:(?:como|donde)\s+(?:(?:puedo|debo|se)\s+)?(?:pagar|transfiero|transferir|hago el pago|pago|paga)|datos (?:de pago|bancarios|de cobro|para pagar)|clabe|pay ?pal me|id (?:de )?binance|(?:numero|cuenta|enlace)\s+(?:de |para )?(?:pago|transferencia|pay ?pal|binance))\b/;
 const paymentSelection =
   /\b(?:pag(?:ar(?:ia)?|are|o)|transferir(?:ia)?)\s+(?:por|con|via|mediante)\b/;
 const asksForDetails =
   /\b(?:pasa(?:me)?|pasas|pasar|pase|comparte(?:me)?|envia(?:me)?|enviar|mande|da(?:me)?|dar|manda(?:me)?)\s+(?:(?:me|por favor)\s+)?(?:(?:los|tus|sus)\s+)?datos\b/;
 const barePaymentMethod =
-  /^(?:el |la |por |con )?(?:pago movil|banesco|transferencia(?: bancaria)?(?: (?:en )?mexico)?|banorte|spei|clabe|paypal|binance)$/;
+  /^(?:el |la |por |con )?(?:pago movil|banesco|transferencia(?: bancaria)?(?: (?:en )?mexico)?|banorte|spei|clabe|pay ?pal|binance)$/;
+const asksMethodAvailability =
+  /\b(?:acept(?:an|as|a|amos)|recib(?:en|es|e)|admit(?:en|es|e)|(?:puedo|se puede) (?:usar|pagar))\b/;
 const receiptWords = /\b(?:comprobantes?|recibos?|voucher)\b/i;
 const receiptMessage =
   /\b(?:envi[eé]|adjunt[eé]|mand[eé]|anex[eé]|adjunto|anexo|aqu[ií]\s+(?:est[aá]|va))(?=\s|[,:.!?]|$).{0,65}\b(?:comprobante|recibo|voucher)\b/i;
@@ -137,7 +139,8 @@ function copiesInternalInstructions(text) {
 }
 
 function matchingMethods(text) {
-  return paymentMethods.filter(({ pattern }) => pattern.test(text));
+  const words = normalizeWords(text);
+  return paymentMethods.filter(({ pattern }) => pattern.test(words));
 }
 
 function assistantIntent(text) {
@@ -155,14 +158,17 @@ function assistantIntent(text) {
     return "receipt_help";
   if (greeting.test(text)) return "greeting";
   const normalized = normalizeWords(text);
+  const methods = matchingMethods(text);
   if (
-    paymentDetailsIntent.test(text) ||
+    paymentDetailsIntent.test(normalized) ||
     asksForDetails.test(normalized) ||
-    (matchingMethods(text).length &&
-      (paymentSelection.test(normalized) || barePaymentMethod.test(normalized)))
+    (methods.length &&
+      (paymentSelection.test(normalized) ||
+        barePaymentMethod.test(normalized) ||
+        (methods.length === 1 && asksMethodAvailability.test(normalized))))
   )
     return "payment_details";
-  if (paymentIntent.test(text) || matchingMethods(text).length) return "payment";
+  if (paymentIntent.test(text) || methods.length) return "payment";
   if (pricingIntent.test(text)) return "pricing";
   if (businessFaq.some(({ pattern }) => pattern.test(text))) return "faq";
   return "business";
@@ -216,6 +222,7 @@ function paymentDetails(text, details, recent, decrypt) {
     body: readHistoryBody(message, decrypt),
   }));
   const previousMethod = history
+    .filter(({ body }) => !copiesInternalInstructions(body))
     .map(({ body }) => matchingMethods(body))
     .find((matches) => matches.length === 1);
   const currentMethods = matchingMethods(text);

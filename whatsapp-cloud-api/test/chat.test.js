@@ -431,6 +431,16 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.match(f.calls[7].body.text.body, /Un asesor te compartirá.*PayPal/);
   assert.doesNotMatch(f.calls[7].body.text.body, /Destino desactivado/);
   assert.equal((await f.api(A)).data.conversations[0].humanMode, false);
+
+  await clearThrottle();
+  assert.equal(
+    await sendWebhook(text("mobile-with-punctuation", "Pásame los datos del pago. Movil")),
+    200,
+  );
+  assert.equal(await runAssistantJob(options), true);
+  assert.match(f.calls[8].body.text.body, /Destino privado de prueba/);
+  assert.doesNotMatch(f.calls[8].body.text.body, /PayPal|¿Con cuál|¿Cuál plan deseas activar/);
+  assert.equal(request.length, 1);
 });
 
 test("preguntas de cobro y datos desconocidos no se convierten en una derivación", async () => {
@@ -442,6 +452,12 @@ test("preguntas de cobro y datos desconocidos no se convierten en una derivació
   const payment = await answer({ text: "¿Puedo pagar por PayPal?" });
   assert.match(payment.text, /Un asesor te compartirá.*PayPal/);
   assert.equal(payment.reason, undefined);
+  const direct = await answer({
+    text: "¿Aceptan pago-movil?",
+    details: [{ section_key: "pago_movil_ve", content: "Destino de ejemplo" }],
+  });
+  assert.match(direct.text, /Destino de ejemplo/);
+  assert.doesNotMatch(direct.text, /puedes pedirme|¿Con cuál/);
   assert.equal((await answer({ text: "Ya pagué por transferencia" })).reason, undefined);
   const unknown = await answer({
     text: "¿Atienden los sábados?",
