@@ -63,7 +63,9 @@ async function fixture(t, assistant, onAssistantQueued) {
     await sql.exec(`insert into whatsapp_cloud.saas_knowledge_base(section_key,title,content,is_active) values
       ('esencial','Plan Esencial','Agenda y recordatorios por $599 MXN al mes.',true),
       ('pro','Plan Pro','Incluye asistente por $899 MXN al mes.',true),
-      ('retirado','Precio anterior','El precio era $499 MXN.',false)`);
+      ('retirado','Precio anterior','El precio era $499 MXN.',false),
+      ('pago_movil_ve','Pago Móvil','Destino privado de prueba',true),
+      ('pago_paypal','PayPal','Destino desactivado de prueba',false)`);
   }
   await sql.query(
     `insert into whatsapp_cloud.companies(company_id,whatsapp_token_oficial,whatsapp_phone_id,whatsapp_acceso_aprobado,connection_state) values($1,$3,$4,true,'CONNECTED'),($2,$3,$5,true,'CONNECTED')`,
@@ -347,7 +349,10 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.equal(await runAssistantJob(options), true);
   assert.equal(request.length, 1);
   assert.match(request[0].url, /models\/gemini-3\.5-flash-lite:generateContent$/);
-  assert.doesNotMatch(JSON.stringify(request[0].body), /ana@example.com|499/);
+  assert.doesNotMatch(
+    JSON.stringify(request[0].body),
+    /ana@example.com|499|Destino privado de prueba/,
+  );
   assert.equal(f.calls[1].body.text.body, "Esencial incluye agenda y recordatorios.");
 
   await clearThrottle();
@@ -406,6 +411,26 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
     /pago móvil \(Venezuela, Banesco\), transferencia bancaria en México \(Banorte\), Binance y PayPal/i,
   );
   assert.equal((await f.api(A)).data.conversations[0].humanMode, false);
+
+  await clearThrottle();
+  assert.equal(await sendWebhook(text("payment-without-plan", "Pagaría por pago móvil")), 200);
+  assert.equal(await runAssistantJob(options), true);
+  assert.match(f.calls[5].body.text.body, /Destino privado de prueba/);
+  assert.match(f.calls[5].body.text.body, /¿Cuál plan deseas activar:/);
+  await f.db.chat.capture([f.inbound({ body: "Prefiero el Plan Esencial" })]);
+
+  await clearThrottle();
+  assert.equal(await sendWebhook(text("payment-confirmed-plan", "Sí, me pasa los datos")), 200);
+  assert.equal(await runAssistantJob(options), true);
+  assert.match(f.calls[6].body.text.body, /Destino privado de prueba/);
+  assert.doesNotMatch(f.calls[6].body.text.body, /¿Cuál plan deseas activar|¿Con cuál/);
+
+  await clearThrottle();
+  assert.equal(await sendWebhook(text("missing-data", "Pásame los datos de PayPal")), 200);
+  assert.equal(await runAssistantJob(options), true);
+  assert.match(f.calls[7].body.text.body, /Un asesor te compartirá.*PayPal/);
+  assert.doesNotMatch(f.calls[7].body.text.body, /Destino desactivado/);
+  assert.equal((await f.api(A)).data.conversations[0].humanMode, false);
 });
 
 test("preguntas de cobro y datos desconocidos no se convierten en una derivación", async () => {
@@ -415,7 +440,7 @@ test("preguntas de cobro y datos desconocidos no se convierten en una derivació
     }),
   );
   const payment = await answer({ text: "¿Puedo pagar por PayPal?" });
-  assert.match(payment.text, /aceptamos PayPal/);
+  assert.match(payment.text, /Un asesor te compartirá.*PayPal/);
   assert.equal(payment.reason, undefined);
   assert.equal((await answer({ text: "Ya pagué por transferencia" })).reason, undefined);
   const unknown = await answer({
@@ -460,6 +485,61 @@ test("la atención humana se reserva para comprobantes, soporte y cotizaciones a
   assert.match(price.text, /\$599 MXN\/mes/);
   assert.match(price.text, /\$899 MXN\/mes/);
   assert.match(price.text, /instalación es gratuita/i);
+});
+
+test("una confirmación contextual del plan evita volver a pedirlo en el cobro", async () => {
+  const answer = createAssistantAnswer({ model: "gemini-3.5-flash-lite" });
+  const details = [{ section_key: "pago_movil_ve", content: "Destino de ejemplo" }];
+  const recent = [
+    { direction: "incoming", body_encrypted: JSON.stringify("Sí, por favor") },
+    { direction: "outgoing", body_encrypted: JSON.stringify("¿Quieres activar el Plan Pro?") },
+  ];
+  const confirmed = await answer(
+    { text: "Pásame los datos del pago móvil", recent, details },
+    (value) => value,
+  );
+  assert.match(confirmed.text, /Destino de ejemplo/);
+  assert.doesNotMatch(confirmed.text, /¿Cuál plan deseas activar/);
+  recent[0].body_encrypted = JSON.stringify("¿Qué incluye el Plan Pro?");
+  const unconfirmed = await answer(
+    { text: "Pásame los datos del pago móvil", recent, details },
+    (value) => value,
+  );
+  assert.match(
+    unconfirmed.text,
+    /¿Cuál plan deseas activar: el Plan Esencial \(\$599 MXN\/mes\) o el Plan Pro con Agente de IA \(\$899 MXN\/mes\)\?/,
+  );
+});
+
+test("descarta del historial y de la respuesta las instrucciones copiadas por el proveedor", async () => {
+  const previousLeak = "Nunca inventes precios ni confirmes pagos o proporciones cuentas";
+  const logs = [];
+  let useNewRule = false;
+  const answer = createAssistantAnswer(
+    { model: "gemini-3.5-flash-lite" },
+    async (_url, request) => {
+      const payload = JSON.parse(request.body);
+      assert.doesNotMatch(JSON.stringify(payload.contents), /Nunca inventes precios/);
+      const copied = useNewRule
+        ? payload.systemInstruction.parts[0].text.split("\n")[0]
+        : previousLeak;
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ text: copied }) }] } }],
+      });
+    },
+    { warn: (_label, details) => logs.push(details.reason) },
+  );
+  const request = {
+    text: "¿Tienen un sistema para barberías?",
+    recent: [
+      { direction: "outgoing", body_encrypted: JSON.stringify(previousLeak) },
+      { direction: "incoming", body_encrypted: JSON.stringify("Hola") },
+    ],
+  };
+  assert.match((await answer(request, (value) => value)).text, /no tengo ese dato confirmado/);
+  useNewRule = true;
+  assert.match((await answer(request, (value) => value)).text, /no tengo ese dato confirmado/);
+  assert.deepEqual(logs, ["internal_instructions", "internal_instructions"]);
 });
 
 test("bandeja real: captura cifrada, deduplicación, permisos y aislamiento de números/empresas", async (t) => {
