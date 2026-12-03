@@ -258,6 +258,13 @@ function createChatStore({
         [company.company_id, id, messageId],
       );
     },
+    async resumeAssistant(company, id) {
+      await tx(async (client) => {
+        const c = await thread(company, id, client, true);
+        if (!(await assistant?.resume(client, c)))
+          error(409, "ASSISTANT_UNAVAILABLE", "El asistente no está habilitado para este número.");
+      });
+    },
     async reserveReply(companyId, ownerId, id, text, key, automatic) {
       return tx(async (client) => {
         const company = await findCompany(
@@ -520,6 +527,14 @@ function installChatRoutes(app, dependencies) {
       if (!UUID.test(req.body?.messageId || ""))
         throw new HttpError(400, "INVALID_MESSAGE", "Mensaje no válido.");
       await db.chat.markRead(company, chatId(req), req.body.messageId);
+      res.json({ success: true });
+    }),
+  );
+  app.post(
+    "/api/whatsapp/inbox/:companyId/:conversationId/resume-assistant",
+    wrap(async (req, res) => {
+      const { company } = await authorize(req);
+      await db.chat.resumeAssistant(company, chatId(req));
       res.json({ success: true });
     }),
   );

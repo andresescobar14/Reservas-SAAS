@@ -30,9 +30,11 @@ En instalaciones existentes, publica el backend actualizado antes de ejecutar `c
 
 ## Asistente comercial
 
-El webhook firmado guarda el texto entrante y programa una respuesta para el número interno. El worker de Railway consume esa cola. Las consultas de precios leen las secciones activas `esencial` y `pro` de `whatsapp_cloud.saas_knowledge_base`. Las demás consultas usan Gemini con hasta cinco mensajes anteriores y un plazo de cinco segundos por solicitud.
+El webhook firmado guarda el texto entrante y programa una respuesta para el número interno. El worker de Railway consume esa cola. Los saludos reciben una respuesta directa y las consultas de precios leen las secciones activas `esencial` y `pro` de `whatsapp_cloud.saas_knowledge_base`. Las demás consultas usan Gemini con hasta cinco mensajes anteriores de las últimas 24 horas y un plazo de cinco segundos por solicitud.
 
 Si alguien pide contratar, una demostración, una cotización o atención personal, el asistente marca la conversación como **Atención humana** en la bandeja y deja de contestar ese chat. Una respuesta enviada por el equipo desde la bandeja también conserva la atención humana. Los botones de cita, los recibos y los reintentos del webhook mantienen su procesamiento habitual.
+
+Para devolver un chat al asistente, abre **Mensajes**, selecciona la conversación y pulsa **Reanudar asistente**. El historial se conserva y el asistente retoma la conversación desde el siguiente mensaje entrante. Las marcas antiguas por `provider_unavailable` o `knowledge_unavailable` se ignoran automáticamente. Para diagnosticar nuevas incidencias del proveedor, busca `[assistant:provider]` en Railway. El registro muestra el modelo, la causa y, si aplica, el estado HTTP.
 
 La instalación de PostgreSQL incluye `reservation-assistant.sql` después de `chat.sql`. La base existente ya cuenta con esas tablas. El asistente está desactivado por defecto y requiere que el operador configure las variables `ASSISTANT_*` del número interno y la clave privada en Railway. La prueba del repositorio simula tanto Gemini como Meta. Para la operación y la prueba real, rigen los [requisitos de Gemini](https://ai.google.dev/gemini-api/terms).
 

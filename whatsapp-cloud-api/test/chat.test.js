@@ -152,6 +152,58 @@ test("el asistente permanece desactivado mientras falte la configuración comple
     readAssistantConfig({ ...env, GEMINI_API_KEY: "test" }).model,
     "gemini-3.5-flash-lite",
   );
+  assert.equal(
+    readAssistantConfig({
+      ...env,
+      GEMINI_API_KEY: "test",
+      GEMINI_MODEL: " models/gemini-3.5-flash-lite ",
+    }).model,
+    "gemini-3.5-flash-lite",
+  );
+});
+
+test("saludo directo, historial válido y diagnóstico del proveedor sin activar atención humana", async () => {
+  const knowledge = [{ title: "Agenda", content: "Gestiona citas." }];
+  const logs = [];
+  const logger = { warn: (label, details) => logs.push({ label, details }) };
+  const config = { model: "gemini-3.5-flash-lite", apiKey: "test-key" };
+  let calls = 0;
+  const answer = createAssistantAnswer(
+    config,
+    async (_url, request) => {
+      calls++;
+      const body = JSON.parse(request.body);
+      assert.deepEqual(body.contents, [
+        { role: "user", parts: [{ text: "¿Tienen agenda?" }, { text: "¿Qué incluye?" }] },
+      ]);
+      assert.deepEqual(body.generationConfig.responseJsonSchema.required, ["text", "handoff"]);
+      return Response.json({ error: { message: "detalle privado" } }, { status: 429 });
+    },
+    logger,
+  );
+  assert.match((await answer({ text: "¡Hola!", knowledge, recent: [] })).text, /Puedo contarte/);
+  assert.equal(calls, 0);
+  const result = await answer(
+    {
+      text: "¿Qué incluye?",
+      knowledge,
+      recent: [
+        { direction: "incoming", body_encrypted: '"¿Tienen agenda?"' },
+        { direction: "incoming", body_encrypted: "registro ilegible" },
+        { direction: "outgoing", body_encrypted: '"Mensaje anterior"' },
+      ],
+    },
+    (body) => body,
+  );
+  assert.match(result.text, /no pude consultar/);
+  assert.equal(result.reason, undefined);
+  assert.deepEqual(logs, [
+    {
+      label: "[assistant:provider]",
+      details: { model: config.model, reason: "http_error", status: 429 },
+    },
+  ]);
+  assert.equal(calls, 1);
 });
 
 test("webhook comercial: persistencia, precios vigentes, respuesta simulada y atención humana", async (t) => {
@@ -163,6 +215,9 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
     apiKey: "test-key",
   };
   const f = await fixture(t, assistant);
+  await f.db.chat.capture([f.inbound({ sentAt: "2020-01-01T00:00:00Z" })]);
+  await f.query(`insert into whatsapp_cloud.whatsapp_handoff(company_id,phone_id,phone_number,human_mode,reason)
+                 select company_id,phone_id,peer_hash,true,'provider_unavailable' from whatsapp_cloud.chat_conversations`);
   const request = [];
   const options = {
     db: f.db,
@@ -285,6 +340,18 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.equal(conversation.humanMode, true);
   const thread = await f.api(`${A}/${conversation.id}`);
   assert.ok(thread.data.messages.some((message) => message.body === "¿Me pueden ayudar?"));
+
+  const resumePath = `${A}/${conversation.id}/resume-assistant`;
+  assert.equal((await f.api(resumePath, { body: {}, auth: "other" })).status, 404);
+  assert.equal(await sendWebhook(text("before-resume", "¿Sigue alguien ahí?")), 200);
+  assert.equal((await f.api(resumePath, { body: {} })).status, 200);
+  assert.equal(await runAssistantJob(options), false);
+  assert.equal((await f.api(A)).data.conversations[0].humanMode, false);
+  await clearThrottle();
+  assert.equal(await sendWebhook(text("after-resume", "Qué precios tienen ?")), 200);
+  assert.equal(await runAssistantJob(options), true);
+  assert.match(f.calls[3].body.text.body, /\$599 MXN/);
+  assert.match(f.calls[3].body.text.body, /\$899 MXN/);
 });
 test("bandeja real: captura cifrada, deduplicación, permisos y aislamiento de números/empresas", async (t) => {
   const f = await fixture(t),

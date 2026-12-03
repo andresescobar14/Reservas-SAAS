@@ -141,6 +141,7 @@ export function InboxWorkspace({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(!demo);
   const [sending, setSending] = useState(false);
+  const [resumingAssistant, setResumingAssistant] = useState(false);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -413,6 +414,24 @@ export function InboxWorkspace({
       setError(e instanceof Error ? e.message : "No se pudo enviar el mensaje.");
     } finally {
       setSending(false);
+    }
+  }
+
+  async function resumeAssistant() {
+    if (preview || !selected?.humanMode || resumingAssistant) return;
+    setResumingAssistant(true);
+    setError("");
+    setNotice("");
+    try {
+      await api(`inbox/${companyId}/${selected.id}/resume-assistant`, {});
+      setLive((previous) =>
+        previous.map((c) => (c.id === selected.id ? { ...c, humanMode: false } : c)),
+      );
+      setNotice("El asistente responderá a partir del siguiente mensaje del contacto.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo reanudar el asistente.");
+    } finally {
+      setResumingAssistant(false);
     }
   }
 
@@ -842,6 +861,19 @@ export function InboxWorkspace({
                   <MessageCircle size={12} /> WhatsApp
                 </span>
               </header>
+              {!preview && selected.humanMode && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-100 bg-amber-50 px-5 py-2.5 text-xs text-amber-900">
+                  <span>Atención humana</span>
+                  <button
+                    type="button"
+                    disabled={resumingAssistant}
+                    onClick={() => void resumeAssistant()}
+                    className="font-medium underline underline-offset-2 disabled:opacity-60"
+                  >
+                    {resumingAssistant ? "Reanudando…" : "Reanudar asistente"}
+                  </button>
+                </div>
+              )}
               <div
                 className={cn(
                   "flex items-center gap-2 border-b border-border px-5 py-2.5 text-xs",
