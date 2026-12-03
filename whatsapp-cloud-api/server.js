@@ -13,6 +13,7 @@ const {
   readAssistantConfig,
   createAssistantStore,
   createAssistantAnswer,
+  sendTypingIndicator,
   startAssistantWorker,
 } = require("./reservation-assistant");
 const { createPublicBooking, installPublicBookingRoutes } = require("./public-booking");
@@ -2390,6 +2391,7 @@ function createApp({
   http = axios,
   authenticate = createAuthenticator(config),
   logger = console,
+  onAssistantQueued,
 }) {
   const app = express();
   app.disable("x-powered-by");
@@ -2448,7 +2450,7 @@ function createApp({
             config.signupEnabled === true || (config.signupTestCompanyIds || []).length > 0,
           ),
         ]);
-        if (db.chat) await db.chat.capture(extractChatEvents(body), deliveryEvents);
+        const assistantQueued = await db.chat?.capture(extractChatEvents(body), deliveryEvents);
         for (const receipt of deliveryEvents)
           logger.info?.(
             `[meta:delivery] ${JSON.stringify({
@@ -2457,6 +2459,7 @@ function createApp({
               errorCodes: receipt.errorCodes,
             })}`,
           );
+        if (assistantQueued && onAssistantQueued) res.once("finish", onAssistantQueued);
         res.sendStatus(200);
       } catch {
         logger.error("[webhook] No se pudo persistir el evento.");
@@ -2654,7 +2657,8 @@ async function startServer() {
     await db.close();
     throw error;
   } // Fallar antes de escuchar si falta la migración o la BD.
-  const app = createApp({ config, db });
+  let assistantWorker;
+  const app = createApp({ config, db, onAssistantQueued: () => assistantWorker?.wake() });
   const server = app.listen(config.port, config.host, () =>
     console.log(`[meta-cloud] Puerto ${config.port}; BD ${config.dbMode}.`),
   );
@@ -2670,10 +2674,12 @@ async function startServer() {
     throw error;
   }
   const stopWorker = startWorker(db, config.buttonSecret);
-  const stopAssistant = db.assistant
+  assistantWorker = db.assistant
     ? startAssistantWorker({
         db,
         answer: createAssistantAnswer(config.assistant),
+        typing: (job, recipient) =>
+          sendTypingIndicator({ config, http: axios, decryptToken, job, recipient }),
         send: (reserved, text) =>
           sendChatReply({
             db,
@@ -2687,7 +2693,7 @@ async function startServer() {
           }),
         logger: console,
       })
-    : async () => {};
+    : null;
   const stopAutomation = db.native
     ? startAutomationWorker({
         db,
@@ -2705,7 +2711,7 @@ async function startServer() {
     await Promise.all([
       new Promise((resolve) => server.close(resolve)),
       stopWorker(),
-      stopAssistant(),
+      assistantWorker?.stop(),
       stopAutomation(),
     ]);
     await db.close();

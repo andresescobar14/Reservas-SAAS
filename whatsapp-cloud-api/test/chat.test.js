@@ -10,6 +10,7 @@ const {
   createAssistantAnswer,
   readAssistantConfig,
   runAssistantJob,
+  sendTypingIndicator,
 } = require("../reservation-assistant");
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -18,7 +19,7 @@ const OWNER = "11111111-1111-4111-8111-111111111111",
 const PHONE = "584121111111",
   NUMBER = "1357561000784853",
   SECOND = "123456789012345";
-async function fixture(t, assistant) {
+async function fixture(t, assistant, onAssistantQueued) {
   const sql = new PGlite();
   await sql.waitReady;
   t.after(() => sql.close());
@@ -93,6 +94,7 @@ async function fixture(t, assistant) {
     db,
     config,
     http,
+    onAssistantQueued,
     authenticate: async (header) => {
       if (!header) throw new HttpError(401, "UNAUTHORIZED", "Inicia sesión");
       return header === "Bearer other" ? OTHER : OWNER;
@@ -214,13 +216,29 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
     model: "gemini-3.5-flash-lite",
     apiKey: "test-key",
   };
-  const f = await fixture(t, assistant);
+  let notifications = 0;
+  const f = await fixture(t, assistant, () => notifications++);
   await f.db.chat.capture([f.inbound({ sentAt: "2020-01-01T00:00:00Z" })]);
   await f.query(`insert into whatsapp_cloud.whatsapp_handoff(company_id,phone_id,phone_number,human_mode,reason)
                  select company_id,phone_id,peer_hash,true,'provider_unavailable' from whatsapp_cloud.chat_conversations`);
   const request = [];
+  const indicators = [];
   const options = {
     db: f.db,
+    typing: (job, recipient) =>
+      sendTypingIndicator({
+        config: f.config,
+        http: {
+          async post(url, body) {
+            indicators.push({ url, body, replies: f.calls.length });
+            if (body.message_id === "wamid.payment-options")
+              throw new Error("Meta no mostró el indicador");
+          },
+        },
+        decryptToken,
+        job,
+        recipient,
+      }),
     answer: createAssistantAnswer(assistant, async (url, input) => {
       request.push({ url, body: JSON.parse(input.body) });
       return Response.json({
@@ -294,6 +312,16 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   );
   assert.equal(await runAssistantJob(options), true);
   assert.equal(await runAssistantJob(options), false);
+  assert.equal(notifications, 1);
+  assert.equal(indicators.length, 1);
+  assert.equal(indicators[0].replies, 0);
+  assert.match(indicators[0].url, new RegExp(`/${NUMBER}/messages$`));
+  assert.deepEqual(indicators[0].body, {
+    messaging_product: "whatsapp",
+    status: "read",
+    message_id: "wamid.pricing",
+    typing_indicator: { type: "text" },
+  });
   assert.equal(f.calls.length, 1);
   assert.equal(request.length, 0);
   assert.match(f.calls[0].body.text.body, /\$599 MXN/);
@@ -327,6 +355,7 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.equal(await sendWebhook(text("followup", "¿Me pueden ayudar?")), 200);
   assert.equal(await runAssistantJob(options), true);
   assert.equal(f.calls.length, 3);
+  assert.equal(indicators.length, 3);
   assert.equal(request.length, 1);
   assert.equal(
     (
@@ -352,6 +381,36 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.equal(await runAssistantJob(options), true);
   assert.match(f.calls[3].body.text.body, /\$599 MXN/);
   assert.match(f.calls[3].body.text.body, /\$899 MXN/);
+
+  await clearThrottle();
+  assert.equal(await sendWebhook(text("payment-options", "Qué métodos de pago recibe")), 200);
+  assert.equal(await runAssistantJob(options), true);
+  assert.equal(request.length, 1);
+  assert.equal(indicators.at(-1).body.message_id, "wamid.payment-options");
+  assert.equal(indicators.at(-1).replies, 4);
+  assert.match(
+    f.calls[4].body.text.body,
+    /pago móvil, transferencia bancaria en México, Binance y PayPal/i,
+  );
+  assert.equal((await f.api(A)).data.conversations[0].humanMode, false);
+});
+
+test("preguntas de cobro y datos desconocidos no se convierten en una derivación", async () => {
+  const answer = createAssistantAnswer({ model: "gemini-3.5-flash-lite" }, async () =>
+    Response.json({
+      candidates: [{ content: { parts: [{ text: '{"text":"","handoff":true}' }] } }],
+    }),
+  );
+  const payment = await answer({ text: "¿Puedo pagar por PayPal?" });
+  assert.match(payment.text, /aceptamos PayPal/);
+  assert.equal(payment.reason, undefined);
+  assert.equal((await answer({ text: "Ya pagué por transferencia" })).reason, "requested");
+  const unknown = await answer({
+    text: "¿Atienden los sábados?",
+    knowledge: [{ title: "Agenda", content: "Gestiona citas." }],
+  });
+  assert.match(unknown.text, /no tengo ese dato confirmado/);
+  assert.equal(unknown.reason, undefined);
 });
 test("bandeja real: captura cifrada, deduplicación, permisos y aislamiento de números/empresas", async (t) => {
   const f = await fixture(t),

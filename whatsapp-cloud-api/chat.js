@@ -107,8 +107,9 @@ function createChatStore({
   }
   const store = {
     async capture(events, receipts = []) {
-      if (!events.length && !receipts.length) return;
-      await tx(async (client) => {
+      if (!events.length && !receipts.length) return false;
+      return tx(async (client) => {
+        let assistantQueued = false;
         for (const event of events) {
           const company = (
             await client.query(
@@ -135,7 +136,8 @@ function createChatStore({
               `update whatsapp_cloud.chat_conversations set last_inbound_at=greatest(last_inbound_at,$3::timestamptz),updated_at=greatest(updated_at,$3::timestamptz) where company_id=$1 and id=$2`,
               [company.company_id, c.id, event.sentAt],
             );
-            if (assistant) await assistant.enqueue(client, c, event);
+            if (assistant)
+              assistantQueued = (await assistant.enqueue(client, c, event)) || assistantQueued;
           }
         }
         for (const receipt of receipts)
@@ -152,6 +154,7 @@ function createChatStore({
               receipt.timestamp,
             ],
           );
+        return assistantQueued;
       });
     },
     async list(company, before) {

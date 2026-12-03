@@ -30,7 +30,9 @@ En instalaciones existentes, publica el backend actualizado antes de ejecutar `c
 
 ## Asistente comercial
 
-El webhook firmado guarda el texto entrante y programa una respuesta para el número interno. El worker de Railway consume esa cola. Los saludos reciben una respuesta directa y las consultas de precios leen las secciones activas `esencial` y `pro` de `whatsapp_cloud.saas_knowledge_base`. Las demás consultas usan Gemini con hasta cinco mensajes anteriores de las últimas 24 horas y un plazo de cinco segundos por solicitud.
+El webhook firmado guarda el texto entrante y avisa al worker de Railway para que lo procese al momento. El worker muestra el indicador de escritura de WhatsApp mientras prepara la respuesta. Meta también marca como leído el mensaje que referencia ese indicador. Los saludos y las preguntas sobre métodos de pago reciben una respuesta directa. Los precios se leen de las secciones activas `esencial` y `pro` de `whatsapp_cloud.saas_knowledge_base`. Las demás consultas usan Gemini con hasta cinco mensajes anteriores de las últimas 24 horas y un plazo de cinco segundos por solicitud.
+
+Los medios aceptados son pago móvil, transferencia bancaria en México, Binance y PayPal. El equipo comparte los datos de cobro y revisa los comprobantes. Cuando falta información, el asistente pide más contexto y deja el chat disponible para el siguiente mensaje.
 
 Si alguien pide contratar, una demostración, una cotización o atención personal, el asistente marca la conversación como **Atención humana** en la bandeja y deja de contestar ese chat. Una respuesta enviada por el equipo desde la bandeja también conserva la atención humana. Los botones de cita, los recibos y los reintentos del webhook mantienen su procesamiento habitual.
 
