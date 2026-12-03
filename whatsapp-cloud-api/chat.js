@@ -1,5 +1,6 @@
 "use strict";
 const crypto = require("node:crypto");
+const { classifyAssistantAttachment } = require("./reservation-assistant");
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const PHONE = /^[1-9][0-9]{6,14}$/;
 const WINDOW = 86400000;
@@ -36,6 +37,7 @@ function extractChatEvents(body) {
           m.interactive?.button_reply?.title ||
           m.interactive?.list_reply?.title;
         const supported = typeof text === "string" && text.length > 0;
+        const attachment = classifyAssistantAttachment(m);
         events.push({
           phoneId,
           peer,
@@ -44,10 +46,11 @@ function extractChatEvents(body) {
           messageId: m.id,
           sentAt: new Date(stamp * 1000).toISOString(),
           kind: supported ? "text" : "unsupported",
-          autoReply: m.type === "text" && typeof m.text?.body === "string",
+          autoReply: Boolean(attachment) || (m.type === "text" && typeof m.text?.body === "string"),
           body: supported
             ? text.slice(0, 4096)
-            : `[Mensaje de tipo ${String(m.type || "desconocido")
+            : attachment ||
+              `[Mensaje de tipo ${String(m.type || "desconocido")
                 .replace(/[^a-z_]/g, "")
                 .slice(0, 32)}: vista previa no disponible]`,
         });

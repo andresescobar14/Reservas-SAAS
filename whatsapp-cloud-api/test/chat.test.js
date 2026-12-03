@@ -35,7 +35,7 @@ async function fixture(t, assistant, onAssistantQueued) {
       "automation.sql",
       "native-automation.sql",
       "chat.sql",
-      ...(assistant ? ["reservation-assistant.sql"] : []),
+      ...(assistant ? ["reservation-assistant.sql", "assistant-payment-methods.sql"] : []),
     ])
       await sql.exec(
         fs
@@ -178,7 +178,7 @@ test("saludo directo, historial válido y diagnóstico del proveedor sin activar
       assert.deepEqual(body.contents, [
         { role: "user", parts: [{ text: "¿Tienen agenda?" }, { text: "¿Qué incluye?" }] },
       ]);
-      assert.deepEqual(body.generationConfig.responseJsonSchema.required, ["text", "handoff"]);
+      assert.deepEqual(body.generationConfig.responseJsonSchema.required, ["text"]);
       return Response.json({ error: { message: "detalle privado" } }, { status: 429 });
     },
     logger,
@@ -220,9 +220,10 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   const f = await fixture(t, assistant, () => notifications++);
   await f.db.chat.capture([f.inbound({ sentAt: "2020-01-01T00:00:00Z" })]);
   await f.query(`insert into whatsapp_cloud.whatsapp_handoff(company_id,phone_id,phone_number,human_mode,reason)
-                 select company_id,phone_id,peer_hash,true,'provider_unavailable' from whatsapp_cloud.chat_conversations`);
+                 select company_id,phone_id,peer_hash,true,'needs_review' from whatsapp_cloud.chat_conversations`);
   const request = [];
   const indicators = [];
+  let finishIndicator;
   const options = {
     db: f.db,
     typing: (job, recipient) =>
@@ -231,6 +232,10 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
         http: {
           async post(url, body) {
             indicators.push({ url, body, replies: f.calls.length });
+            if (body.message_id === "wamid.features")
+              await new Promise((resolve) => {
+                finishIndicator = resolve;
+              });
             if (body.message_id === "wamid.payment-options")
               throw new Error("Meta no mostró el indicador");
           },
@@ -240,6 +245,7 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
         recipient,
       }),
     answer: createAssistantAnswer(assistant, async (url, input) => {
+      finishIndicator?.();
       request.push({ url, body: JSON.parse(input.body) });
       return Response.json({
         candidates: [
@@ -345,9 +351,16 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.equal(f.calls[1].body.text.body, "Esencial incluye agenda y recordatorios.");
 
   await clearThrottle();
-  assert.equal(await sendWebhook(text("purchase", "Quiero contratar")), 200);
+  assert.equal(
+    await sendWebhook({
+      id: "wamid.receipt",
+      type: "document",
+      document: { id: "1234567890", filename: "comprobante.pdf" },
+    }),
+    200,
+  );
   assert.equal(await runAssistantJob(options), true);
-  assert.match(f.calls[2].body.text.body, /persona del equipo/);
+  assert.match(f.calls[2].body.text.body, /equipo revisará tu pago/);
   assert.equal(
     (await f.query("select human_mode,reason from whatsapp_cloud.whatsapp_handoff")).rows[0].reason,
     "requested",
@@ -390,7 +403,7 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.equal(indicators.at(-1).replies, 4);
   assert.match(
     f.calls[4].body.text.body,
-    /pago móvil, transferencia bancaria en México, Binance y PayPal/i,
+    /pago móvil \(Venezuela, Banesco\), transferencia bancaria en México \(Banorte\), Binance y PayPal/i,
   );
   assert.equal((await f.api(A)).data.conversations[0].humanMode, false);
 });
@@ -404,7 +417,7 @@ test("preguntas de cobro y datos desconocidos no se convierten en una derivació
   const payment = await answer({ text: "¿Puedo pagar por PayPal?" });
   assert.match(payment.text, /aceptamos PayPal/);
   assert.equal(payment.reason, undefined);
-  assert.equal((await answer({ text: "Ya pagué por transferencia" })).reason, "requested");
+  assert.equal((await answer({ text: "Ya pagué por transferencia" })).reason, undefined);
   const unknown = await answer({
     text: "¿Atienden los sábados?",
     knowledge: [{ title: "Agenda", content: "Gestiona citas." }],
@@ -412,6 +425,43 @@ test("preguntas de cobro y datos desconocidos no se convierten en una derivació
   assert.match(unknown.text, /no tengo ese dato confirmado/);
   assert.equal(unknown.reason, undefined);
 });
+test("la atención humana se reserva para comprobantes, soporte y cotizaciones a medida", async () => {
+  const answer = createAssistantAnswer({ model: "gemini-3.5-flash-lite" }, async () => {
+    throw new Error("Una consulta directa no debería llamar al proveedor");
+  });
+  for (const prompt of [
+    "Quiero contratar",
+    "¿Dónde envío el comprobante?",
+    "¿Qué horarios hay?",
+    "¿Dónde puedo reservar?",
+    "¿Cuánto cuesta la instalación?",
+  ])
+    assert.equal((await answer({ text: prompt })).reason, undefined, prompt);
+  for (const prompt of [
+    "Aquí está mi comprobante",
+    "Quiero hablar con una persona",
+    "Necesito soporte técnico",
+    "Necesito una cotización personalizada",
+  ])
+    assert.equal((await answer({ text: prompt })).reason, "requested", prompt);
+
+  const details = [
+    { section_key: "pago_movil_ve", content: "Destino de pago de prueba" },
+    { section_key: "pago_clabe_mx", content: "Cuenta de ejemplo" },
+  ];
+  const payments = await answer({ text: "¿Cómo puedo pagar?", details });
+  assert.match(payments.text, /Destino de pago de prueba/);
+  assert.match(payments.text, /Cuenta de ejemplo/);
+  assert.equal(payments.reason, undefined);
+  const clabe = await answer({ text: "¿Cuál es la CLABE?", details });
+  assert.match(clabe.text, /Cuenta de ejemplo/);
+  assert.doesNotMatch(clabe.text, /Destino de pago de prueba/);
+  const price = await answer({ text: "Quiero contratar" });
+  assert.match(price.text, /\$599 MXN\/mes/);
+  assert.match(price.text, /\$899 MXN\/mes/);
+  assert.match(price.text, /instalación es gratuita/i);
+});
+
 test("bandeja real: captura cifrada, deduplicación, permisos y aislamiento de números/empresas", async (t) => {
   const f = await fixture(t),
     event = f.inbound();
