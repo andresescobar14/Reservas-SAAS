@@ -1,6 +1,7 @@
 "use strict";
 
 const { randomUUID } = require("node:crypto");
+const commercialPlans = require("./commercial-plans.json");
 
 const handoffReply =
   "Gracias por escribir a Reservas - Codesc. Una persona del equipo continuará contigo por este chat.";
@@ -15,13 +16,14 @@ const standardPlans = [
   {
     section_key: "esencial",
     title: "Plan Esencial",
-    content:
-      "$599 MXN/mes. Agenda, clientes, confirmaciones y recordatorios por WhatsApp. Hasta 600 citas con avisos y 1,200 mensajes automáticos al mes.",
+    priceMXN: commercialPlans.PRO.priceMXN,
+    content: `$${commercialPlans.PRO.priceMXN} MXN/mes. Agenda, clientes, confirmaciones y recordatorios por WhatsApp. Hasta 600 citas con avisos y 1,200 mensajes automáticos al mes.`,
   },
   {
     section_key: "pro",
     title: "Plan Pro con Agente de IA",
-    content: "$899 MXN/mes. Incluye Esencial y un asistente comercial para el negocio.",
+    priceMXN: commercialPlans.PREMIUM.priceMXN,
+    content: `$${commercialPlans.PREMIUM.priceMXN} MXN/mes. Incluye Esencial y un asistente comercial para el negocio.`,
   },
 ];
 const businessFaq = [
@@ -182,12 +184,19 @@ function paymentAnswer(text) {
 }
 
 function readHistoryBody(message, decrypt) {
+  if (!message) return "";
   try {
     const body = JSON.parse(decrypt(message.body_encrypted));
     return typeof body === "string" ? body : "";
   } catch {
     return "";
   }
+}
+
+function mentionedPlan(words) {
+  const essential = /\b(?:esencial|599)\b/.test(words);
+  const pro = /\b(?:pro|899)\b/.test(words);
+  return essential === pro ? undefined : standardPlans[essential ? 0 : 1];
 }
 
 function planDecision(text, precedingReply) {
@@ -198,10 +207,7 @@ function planDecision(text, precedingReply) {
     /\b(?:(?:quieres|deseas|te gustaria)\s+(?:activar|contratar|elegir|pagar)\b|(?:confirmas|activamos|te activo)\s+(?:el |la )?(?:plan )?(?:esencial|pro|el de)\b)/.test(
       offer,
     );
-  const candidate = confirmationQuestion ? offer : words;
-  const essential = /\b(?:esencial|599)\b/.test(candidate);
-  const pro = /\b(?:pro|899)\b/.test(candidate);
-  if (essential === pro) return undefined;
+  if (!mentionedPlan(confirmationQuestion ? offer : words)) return undefined;
   if (confirmationQuestion && /[¿?]/.test(precedingReply)) return true;
   if (
     !/[¿?]/.test(text) &&
@@ -214,6 +220,12 @@ function planDecision(text, precedingReply) {
     /\b(no )?(?:elijo|prefiero|me quedo con|me decido por|confirmo|quiero|deseo|voy a|me gustaria)\s+(?:(?:activar|contratar|pagar|elegir)\s+)?(?:el |la )?(?:plan )?(?:esencial|pro|(?:de )?(?:599|899))\b/,
   );
   return selection ? !selection[1] : undefined;
+}
+
+function confirmedPaymentPlan(text, previousReply) {
+  if (previousReply.includes(planQuestion) && planDecision(text, "") === true)
+    return mentionedPlan(normalizeWords(text));
+  return undefined;
 }
 
 function paymentDetails(text, details, recent, decrypt) {
@@ -237,17 +249,18 @@ function paymentDetails(text, details, recent, decrypt) {
     .find((decision) => decision !== undefined);
   const lines = selected.map(({ key, name }) => {
     const row = details.find(({ section_key }) => section_key === key);
-    return { name, content: typeof row?.content === "string" ? row.content.trim() : "" };
+    return {
+      name,
+      content: typeof row?.content === "string" && row.content.trim() ? row.content : "",
+    };
   });
   const withDetails = lines.filter(({ content }) => content);
   const missing = lines.filter(({ content }) => !content).map(({ name }) => name);
   const message = [
     paymentDetailsHeading,
-    ...withDetails.map(({ name, content }) => `${name}\n${content}`),
+    ...withDetails.map(({ content }) => content),
     missing.length &&
       `Un asesor te compartirá en un momento los datos de cobro de ${missing.join(", ")} por este chat.`,
-    withDetails.length &&
-      "Cuando completes el pago, envía el comprobante por este chat para que el equipo lo revise.",
     !confirmed && planQuestion,
   ]
     .filter(Boolean)
@@ -291,7 +304,7 @@ function createAssistantStore({ pool, scope, encrypt, decrypt }) {
     );
   }
 
-  function readRecent(job, limit) {
+  function readRecent(job, limit, outgoingOnly = false) {
     return pool.query(
       `select m.direction,m.body_encrypted from whatsapp_cloud.chat_messages m
        join whatsapp_cloud.chat_messages target on target.company_id=m.company_id
@@ -300,8 +313,9 @@ function createAssistantStore({ pool, scope, encrypt, decrypt }) {
          and (m.created_at,m.id)<(target.created_at,target.id)
          and m.sent_at>=target.sent_at-interval '24 hours'
          and m.delivery in ('received','accepted','delivered','read')
+         and (not $5::boolean or m.direction='outgoing')
        order by m.created_at desc,m.id desc limit $4`,
-      [job.company_id, job.conversation_id, job.message_id, limit],
+      [job.company_id, job.conversation_id, job.message_id, limit, outgoingOnly],
     );
   }
 
@@ -404,15 +418,28 @@ function createAssistantStore({ pool, scope, encrypt, decrypt }) {
         return { text, intent, details, recent };
       }
       if (intent !== "business" && intent !== "pricing") return { text, intent };
-      const [{ rows: knowledge }, { rows: recent }] = await Promise.all([
+      const [
+        { rows: knowledge },
+        { rows: recent },
+        {
+          rows: [previous],
+        },
+      ] = await Promise.all([
         pool.query(
           `select section_key,title,content from whatsapp_cloud.saas_knowledge_base
            where is_active and section_key<>all($1::text[]) order by section_key limit 16`,
           [paymentDetailKeys],
         ),
         intent === "pricing" ? { rows: [] } : readRecent(job, 5),
+        planDecision(text, "") === true ? readRecent(job, 1, true) : { rows: [] },
       ]);
-      return { knowledge, recent, text, intent };
+      return {
+        knowledge,
+        recent,
+        text,
+        intent,
+        previousReply: previous ? readHistoryBody(previous, decrypt) : "",
+      };
     },
 
     async beginReply(client, thread, job, reason) {
@@ -534,7 +561,14 @@ function createAssistantAnswer(config, request = fetch, logger = console) {
   };
 
   return async (
-    { text, intent = assistantIntent(text), details = [], knowledge = [], recent = [] },
+    {
+      text,
+      intent = assistantIntent(text),
+      details = [],
+      knowledge = [],
+      recent = [],
+      previousReply,
+    },
     decrypt,
   ) => {
     if (intent === "handoff") return { text: handoffReply, reason: "requested" };
@@ -557,6 +591,18 @@ function createAssistantAnswer(config, request = fetch, logger = console) {
         .map(({ content }) => content);
       return { text: facts.join("\n\n") };
     }
+    const confirmedPlan = confirmedPaymentPlan(
+      text,
+      previousReply ??
+        readHistoryBody(
+          recent.find(({ direction }) => direction === "outgoing"),
+          decrypt,
+        ),
+    );
+    if (confirmedPlan)
+      return {
+        text: `Perfecto. El importe del ${confirmedPlan.title} es $${confirmedPlan.priceMXN} MXN. Cuando hagas el pago, envía el comprobante por este mismo chat para que el equipo lo revise.`,
+      };
     const plans = standardPlans.map(
       (plan) => knowledge.find(({ section_key }) => section_key === plan.section_key) || plan,
     );
@@ -589,7 +635,7 @@ function createAssistantAnswer(config, request = fetch, logger = console) {
           method: "POST",
           headers: { "content-type": "application/json", "x-goog-api-key": config.apiKey },
           redirect: "error",
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(15_000),
           body: JSON.stringify({
             systemInstruction: {
               parts: [
@@ -624,8 +670,18 @@ function createAssistantAnswer(config, request = fetch, logger = console) {
     }
 
     if (!reply.ok) {
-      await reply.body?.cancel().catch(() => {});
-      return providerFailure("http_error", { status: reply.status });
+      const errorBody = await reply.json().catch(() => null);
+      const message =
+        typeof errorBody?.error?.message === "string"
+          ? errorBody.error.message
+          : reply.statusText || "Gemini devolvió un error sin mensaje.";
+      logger.error?.("[assistant:provider]", {
+        model: config.model,
+        reason: "http_error",
+        status: reply.status,
+        message: config.apiKey ? message.replaceAll(config.apiKey, "[clave oculta]") : message,
+      });
+      return { text: unavailableReply };
     }
 
     let result;

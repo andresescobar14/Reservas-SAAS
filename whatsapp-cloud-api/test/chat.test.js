@@ -166,11 +166,12 @@ test("el asistente permanece desactivado mientras falte la configuración comple
   );
 });
 
-test("saludo directo, historial válido y diagnóstico del proveedor sin activar atención humana", async () => {
+test("saludo directo, historial válido y diagnóstico del proveedor sin activar atención humana", async (t) => {
   const knowledge = [{ title: "Agenda", content: "Gestiona citas." }];
   const logs = [];
-  const logger = { warn: (label, details) => logs.push({ label, details }) };
+  const logger = { error: (label, details) => logs.push({ label, details }) };
   const config = { model: "gemini-3.5-flash-lite", apiKey: "test-key" };
+  const timeout = t.mock.method(AbortSignal, "timeout", () => new AbortController().signal);
   let calls = 0;
   const answer = createAssistantAnswer(
     config,
@@ -181,7 +182,7 @@ test("saludo directo, historial válido y diagnóstico del proveedor sin activar
         { role: "user", parts: [{ text: "¿Tienen agenda?" }, { text: "¿Qué incluye?" }] },
       ]);
       assert.deepEqual(body.generationConfig.responseJsonSchema.required, ["text"]);
-      return Response.json({ error: { message: "detalle privado" } }, { status: 429 });
+      return Response.json({ error: { message: "Cuota agotada para test-key." } }, { status: 429 });
     },
     logger,
   );
@@ -204,10 +205,19 @@ test("saludo directo, historial válido y diagnóstico del proveedor sin activar
   assert.deepEqual(logs, [
     {
       label: "[assistant:provider]",
-      details: { model: config.model, reason: "http_error", status: 429 },
+      details: {
+        model: config.model,
+        reason: "http_error",
+        status: 429,
+        message: "Cuota agotada para [clave oculta].",
+      },
     },
   ]);
   assert.equal(calls, 1);
+  assert.deepEqual(
+    timeout.mock.calls.map(({ arguments: args }) => args),
+    [[15_000]],
+  );
 });
 
 test("webhook comercial: persistencia, precios vigentes, respuesta simulada y atención humana", async (t) => {
@@ -339,7 +349,7 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   // Avanzar el reloj de la cuota del chat sin hacer dormir la prueba.
   const clearThrottle = () =>
     f.query(
-      "update whatsapp_cloud.chat_messages set created_at=now()-interval '2 seconds' where direction='outgoing'",
+      "update whatsapp_cloud.chat_messages set created_at=created_at-interval '2 seconds' where direction='outgoing'",
     );
   await clearThrottle();
   assert.equal(
@@ -417,19 +427,26 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.equal(await runAssistantJob(options), true);
   assert.match(f.calls[5].body.text.body, /Destino privado de prueba/);
   assert.match(f.calls[5].body.text.body, /¿Cuál plan deseas activar:/);
-  await f.db.chat.capture([f.inbound({ body: "Prefiero el Plan Esencial" })]);
+
+  await clearThrottle();
+  assert.equal(await sendWebhook(text("select-pro", "El plan Pro")), 200);
+  assert.equal(await runAssistantJob(options), true);
+  assert.match(f.calls[6].body.text.body, /Plan Pro con Agente de IA.*\$899 MXN/);
+  assert.match(f.calls[6].body.text.body, /envía el comprobante por este mismo chat/);
 
   await clearThrottle();
   assert.equal(await sendWebhook(text("payment-confirmed-plan", "Sí, me pasa los datos")), 200);
   assert.equal(await runAssistantJob(options), true);
-  assert.match(f.calls[6].body.text.body, /Destino privado de prueba/);
-  assert.doesNotMatch(f.calls[6].body.text.body, /¿Cuál plan deseas activar|¿Con cuál/);
+  assert.equal(
+    f.calls[7].body.text.body,
+    "Datos de pago de Reservas - Codesc\n\nDestino privado de prueba",
+  );
 
   await clearThrottle();
   assert.equal(await sendWebhook(text("missing-data", "Pásame los datos de PayPal")), 200);
   assert.equal(await runAssistantJob(options), true);
-  assert.match(f.calls[7].body.text.body, /Un asesor te compartirá.*PayPal/);
-  assert.doesNotMatch(f.calls[7].body.text.body, /Destino desactivado/);
+  assert.match(f.calls[8].body.text.body, /Un asesor te compartirá.*PayPal/);
+  assert.doesNotMatch(f.calls[8].body.text.body, /Destino desactivado/);
   assert.equal((await f.api(A)).data.conversations[0].humanMode, false);
 
   await clearThrottle();
@@ -438,8 +455,8 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
     200,
   );
   assert.equal(await runAssistantJob(options), true);
-  assert.match(f.calls[8].body.text.body, /Destino privado de prueba/);
-  assert.doesNotMatch(f.calls[8].body.text.body, /PayPal|¿Con cuál|¿Cuál plan deseas activar/);
+  assert.match(f.calls[9].body.text.body, /Destino privado de prueba/);
+  assert.doesNotMatch(f.calls[9].body.text.body, /PayPal|¿Con cuál|¿Cuál plan deseas activar/);
   assert.equal(request.length, 1);
 });
 
@@ -532,6 +549,35 @@ test("una confirmación contextual del plan evita volver a pedirlo en el cobro",
     (value) => value,
   );
   assert.match(informationOnly.text, /¿Cuál plan deseas activar/);
+});
+
+test("El Esencial confirma su importe al responder a la pregunta de planes", async () => {
+  let requests = 0;
+  const answer = createAssistantAnswer({ model: "gemini-3.5-flash-lite" }, async () => {
+    requests++;
+    throw new Error("La confirmación se resuelve con el catálogo");
+  });
+  const content = "Banesco\n  Cuenta de prueba\n";
+  const details = await answer({
+    text: "Pásame los datos del pago móvil",
+    details: [{ section_key: "pago_movil_ve", content }],
+  });
+  assert.ok(
+    details.text.startsWith(
+      `Datos de pago de Reservas - Codesc\n\n${content}\n\n¿Cuál plan deseas activar:`,
+    ),
+  );
+  const result = await answer(
+    {
+      text: "El Esencial",
+      recent: [{ direction: "outgoing", body_encrypted: JSON.stringify(details.text) }],
+    },
+    (value) => value,
+  );
+  assert.match(result.text, /Plan Esencial.*\$599 MXN/);
+  assert.match(result.text, /envía el comprobante por este mismo chat/);
+  assert.equal(result.reason, undefined);
+  assert.equal(requests, 0);
 });
 
 test("descarta del historial y de la respuesta las instrucciones copiadas por el proveedor", async () => {
