@@ -2462,8 +2462,11 @@ function createApp({
           );
         if (assistantQueued && onAssistantQueued) res.once("finish", onAssistantQueued);
         res.sendStatus(200);
-      } catch {
-        logger.error("[webhook] No se pudo persistir el evento.");
+      } catch (error) {
+        logger.error("[webhook] No se pudo persistir el evento.", {
+          code: error?.code,
+          message: error instanceof Error ? error.message : String(error),
+        });
         res.sendStatus(503);
       }
     },
