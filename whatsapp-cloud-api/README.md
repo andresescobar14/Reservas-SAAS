@@ -18,13 +18,17 @@ La configuración local `.env`, excluida de Git, usa el puerto 3002 y contiene c
 
 **Infraestructura desplegada y conectada a Supabase.** La migración `schema.sql` y los permisos `runtime-role.sql` están aplicados en el Supabase real. El servicio [WhatsApp Cloud API](https://whatsapp-cloud-api-production-de1d.up.railway.app/health) devuelve HTTP 200 con PostgreSQL; el webhook es `https://whatsapp-cloud-api-production-de1d.up.railway.app/webhook`. Meta verificó la URL con HTTP 200. **Los recordatorios de producción siguen pendientes del número oficial, token permanente, plantilla aprobada y publicación de la app. No se han enviado recordatorios desde este backend.** El motor anterior `whatsapp-engine/` y su pantalla QR son independientes; este servicio utiliza la API oficial y no genera códigos QR.
 
-Estas reglas corresponden al nuevo backend de WhatsApp. La landing, el checkout y la prueba general del dashboard aún tienen el modelo anterior; no se han migrado precios ni cobrado suscripciones.
+| Plan | ID interno | Precio | Cuota de WhatsApp |
+| --- | --- | --- | --- |
+| Prueba | TRIAL | Gratis | 35 mensajes en toda la prueba de siete días, con aprobación manual |
+| Plan Esencial | PRO | $599 MXN/mes | 600 citas con avisos y 1,200 mensajes al mes |
+| Plan Pro con Agente de IA | PREMIUM | $899 MXN/mes | 600 citas con avisos y 1,200 mensajes al mes |
 
-| Plan    | Precio       | Cuota                | Requisitos                         |
-| ------- | ------------ | -------------------- | ---------------------------------- |
-| TRIAL   | Gratis       | 35 en toda la prueba | 7 días, ACTIVO y aprobación manual |
-| PRO     | $599 MXN/mes | 1,000 al mes         | ACTIVO y suscripción vigente       |
-| PREMIUM | $999 MXN/mes | 2,500 al mes         | ACTIVO y suscripción vigente       |
+Los planes de pago tienen instalación gratuita y requieren suscripción vigente. El mes se calcula en la zona horaria del negocio. Una cita cuenta una vez en el mes en que se reserva un envío. La confirmación y el recordatorio consumen un mensaje cada uno. Los envíos fallidos liberan su reserva de cuota.
+
+Para una instalación existente, despliega primero la revisión del motor que lee `commercial-plans.json` y luego aplica `commercial-plans.sql` en Supabase PostgreSQL 17. El motor de esa revisión acepta los valores almacenados anteriores durante la transición y aplica las nuevas cuotas desde el despliegue. Los enlaces de pago de la web se configuran por separado con `BILLING_ESSENTIAL_CHECKOUT_URL` y `BILLING_PRO_CHECKOUT_URL`.
+
+El esquema del asistente se prepara con [`reservation-assistant.sql`](./reservation-assistant.sql) después de `schema.sql`, `runtime-role.sql` y `chat.sql`. El script crea el historial, el estado de derivación a un asesor y la base de conocimiento. Puede aplicarse antes del despliegue y es necesario antes de arrancar el asistente con un proveedor de respuestas. `ASSISTANT_ENABLED=false` mantiene el asistente desactivado; con `true`, el arranque valida la clave y el emisor configurado. Si existe `GEMINI_API_KEY`, el servicio utiliza `fetch` nativo contra la API REST de Gemini, con `GEMINI_MODEL=gemini-3.5-flash-lite` por defecto, temperatura `0.3` y hasta `350` tokens de salida. Envía las instrucciones y el historial como `systemInstruction` y `contents`. La petición comparte el tiempo límite de cinco segundos del worker. Sin clave solo se permite el proveedor que inyectan las pruebas; los errores del proveedor real no recurren a respuestas simuladas.
 
 ## Instalar y probar
 
@@ -110,6 +114,30 @@ La clínica se resuelve por `metadata.phone_number_id`, y la cita por un payload
 ## Railway
 
 Servicio independiente con **Root Directory `/whatsapp-cloud-api`**, Dockerfile autodetectado, Healthcheck `/health`, variables de `.env.example` y dominio HTTPS. Conservar la ejecución continua para el worker; el servicio no necesita Chromium, disco de sesiones ni QR. La base de datos debe ser PostgreSQL persistente. `npm start` también sirve para un despliegue Node sin Docker.
+
+### Activación del asistente comercial del 0422
+
+Preparación verificada el **3 de diciembre de 2026**: el número `584220604553` ya está conectado a la API oficial de Meta. Sus identificadores actuales se consultaron en Supabase y quedaron guardados en el `.env` privado y en las variables del servicio de Railway. Se aplicó `reservation-assistant.sql` en Supabase: las tres tablas tienen RLS, acceso para el rol limitado del servidor y ningún permiso para `anon` ni `authenticated`. Se cargaron los planes Esencial de $599 MXN y Pro de $899 MXN, con instalación gratuita. El asistente permanece apagado y este adaptador todavía necesita desplegarse.
+
+Variables del asistente, todas exclusivas del servidor:
+
+| Variable | Configuración |
+| --- | --- |
+| `ASSISTANT_ENABLED` | `false` mientras se prepara; `true` para activar |
+| `GEMINI_API_KEY` | Pendiente de añadir privadamente en Railway |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite`, ya configurado |
+| `ASSISTANT_COMPANY_ID` | UUID de la empresa interna, ya configurado |
+| `ASSISTANT_PHONE_ID` | Phone Number ID de la conexión actual, ya configurado |
+| `ASSISTANT_BUSINESS_PHONE` | `584220604553`, ya configurado |
+
+Orden para activar después de habilitar el servicio de Railway:
+
+1. Desplegar el código actualizado con `ASSISTANT_ENABLED=false`, incluyendo `commercial-plans.json`, los módulos JavaScript del Dockerfile y `src/services/*.mts`. Mantener el worker en ejecución continua y comprobar `/health`.
+2. Aplicar `commercial-plans.sql` en Supabase **después** de ese despliegue para actualizar las cuotas y precios almacenados. El motor anterior no debe recibir las nuevas cuotas antes de actualizarse. Esta migración sigue pendiente.
+3. Añadir `GEMINI_API_KEY` en las variables privadas de Railway y cambiar `ASSISTANT_ENABLED=true`. Aplicar los cambios y comprobar que el servicio vuelve a arrancar. No hace falta renovar la conexión del número ni cambiar el webhook de Meta para este adaptador.
+4. Desde otro teléfono, escribir al 0422 «¿Qué incluye Reservas SaaS?» y comprobar la respuesta en WhatsApp y en la bandeja del dashboard. Consultar los precios y comprobar $599/$899 MXN e instalación gratuita. Pedir un asesor y comprobar la derivación a atención humana.
+
+Las pruebas automatizadas interceptan `fetch` y no consumen la API de Gemini. La latencia y la entrega real se medirán después de guardar la clave y activar el despliegue; todavía no se verificaron con este adaptador. Para pausar la IA, establecer `ASSISTANT_ENABLED=false` y aplicar las variables; el servidor conserva sus workers de citas y su bandeja.
 
 Despliegue de automatización confirmado `f59c651b-d76b-4372-9b13-d11708e3564b`, servicio `whatsapp-cloud-api`, proyecto `reserva-whatsapp-cloud-api`. Se subió un paquete de seis archivos: Dockerfile, package.json, package-lock.json, server.js, native-automation.js y railway.json. No se subieron `.env`, `.cache`, credenciales ni el token temporal de prueba. Las variables necesarias se configuraron por separado en Railway. El token de prueba permanece cifrado solo localmente.
 

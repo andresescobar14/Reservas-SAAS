@@ -7,7 +7,10 @@ const path = require("node:path");
 const express = require("express");
 const axios = require("axios");
 const cors = require("cors");
-const { extractChatEvents, createChatStore, installChatRoutes } = require("./chat");
+const commercialPlans = require("./commercial-plans.json");
+const { extractChatEvents, createChatStore, installChatRoutes, sendChatReply } = require("./chat");
+const { createAssistantStorage } = require("./src/services/assistant-storage.mts");
+const { createAssistantWorker } = require("./src/services/reservation-assistant.mts");
 const { createPublicBooking, installPublicBookingRoutes } = require("./public-booking");
 const {
   createNativeAutomation,
@@ -19,9 +22,10 @@ require("dotenv").config({ path: path.join(__dirname, ".env"), quiet: true });
 
 const PLANS = Object.freeze({
   TRIAL: Object.freeze({ priceMXN: 0, limit: 35, trialDays: 7 }),
-  PRO: Object.freeze({ priceMXN: 599, limit: 1000 }),
-  PREMIUM: Object.freeze({ priceMXN: 999, limit: 2500 }),
+  PRO: Object.freeze(commercialPlans.PRO),
+  PREMIUM: Object.freeze(commercialPlans.PREMIUM),
 });
+const PREVIOUS_MESSAGE_LIMITS = { PRO: 1000, PREMIUM: 2500 };
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
 // URI pública del puente del SDK oficial, verificada el 3-11-2026 en sdk.js.
@@ -175,7 +179,9 @@ function validateCompany(company, now = new Date()) {
       "La suscripción venció. Renueva tu plan para enviar recordatorios.",
     );
   }
-  if (Number(company.limite_mensajes) !== plan.limit)
+  const storedLimit = Number(company.limite_mensajes);
+  // Aceptar los valores calculados anteriores durante el despliegue del SQL.
+  if (storedLimit !== plan.limit && storedLimit !== PREVIOUS_MESSAGE_LIMITS[company.plan_actual])
     fail(403, "INVALID_QUOTA", "El límite del plan no está configurado correctamente.");
   return plan;
 }
@@ -186,6 +192,13 @@ function quotaError(plan) {
     plan === "TRIAL"
       ? "Límite de 35 recordatorios de prueba alcanzado. Por favor, actualiza tu plan"
       : "Límite de recordatorios mensuales alcanzado. Por favor, actualiza tu plan",
+  );
+}
+function appointmentQuotaError(limit) {
+  return new HttpError(
+    403,
+    "APPOINTMENT_LIMIT",
+    `Se alcanzó el límite mensual de ${limit} citas con avisos de WhatsApp.`,
   );
 }
 function periodFor(company, now = new Date()) {
@@ -540,7 +553,7 @@ async function processCoexistenceEvent(client, event) {
 
 // Adaptador real. Las reservas de cuota y la deduplicación se hacen dentro de
 // transacciones PostgreSQL, también si Railway ejecuta varias réplicas.
-function createPostgresDb(config, poolOverride) {
+function createPostgresDb(config, poolOverride, assistantScope) {
   const { Pool } = require("pg");
   const url = new URL(config.databaseUrl);
   if (!["postgres:", "postgresql:"].includes(url.protocol))
@@ -604,7 +617,7 @@ function createPostgresDb(config, poolOverride) {
           client,
           true,
         );
-        validateCompany(company, now);
+        const plan = validateCompany(company, now);
         if (company.token_expires_at && Date.parse(company.token_expires_at) <= +now)
           fail(
             403,
@@ -671,11 +684,21 @@ function createPostgresDb(config, poolOverride) {
             [input.companyId, period],
           )
         ).rows[0];
-        if (
-          company.internal_owner_access !== true &&
-          quota.sent + quota.reserved >= company.limite_mensajes
-        )
-          throw quotaError(company.plan_actual);
+        if (company.internal_owner_access !== true) {
+          if (quota.sent + quota.reserved >= plan.limit) throw quotaError(company.plan_actual);
+          if (plan.appointmentLimit) {
+            const {
+              rows: [coverage],
+            } = await client.query(
+              `SELECT count(DISTINCT reservation_id) AS total,
+                 coalesce(bool_or(reservation_id=$3), false) AS already_counted
+               FROM whatsapp_cloud.outbox WHERE company_id=$1 AND period=$2 AND state <> 'failed'`,
+              [input.companyId, period, appointments.rows[0].id],
+            );
+            if (!coverage.already_counted && Number(coverage.total) >= plan.appointmentLimit)
+              throw appointmentQuotaError(plan.appointmentLimit);
+          }
+        }
         const id = crypto.randomUUID();
         await client.query(
           "UPDATE whatsapp_cloud.usage SET reserved=reserved+1 WHERE company_id=$1 AND period=$2",
@@ -799,6 +822,14 @@ function createPostgresDb(config, poolOverride) {
   };
   db.onboarding = createPostgresOnboarding(pool, tx);
   db.publicBooking = createPublicBooking({ pool });
+  if (assistantScope)
+    db.assistant = createAssistantStorage({
+      pool,
+      tx,
+      scope: assistantScope,
+      encode: (text) => encryptToken(text, config.encryptionKey),
+      decode: (text) => decryptToken(text, config.encryptionKey),
+    });
   db.chat = createChatStore({
     pool,
     tx,
@@ -808,6 +839,7 @@ function createPostgresDb(config, poolOverride) {
     HttpError,
     findCompany: (...args) => db.companies.findOne(...args),
     validateCompany,
+    assistant: db.assistant,
   });
   db.automation = createPostgresAutomation(pool, tx);
   db.native = createNativeAutomation({
@@ -2212,7 +2244,7 @@ function createMockDb({ companies = [], appointments = [], consents = [] } = {})
     async reserve(input, ownerId, now = new Date()) {
       return atomic(() => {
         const c = data.companies.get(input.companyId);
-        validateCompany(c?.owner_id === ownerId ? c : null, now);
+        const plan = validateCompany(c?.owner_id === ownerId ? c : null, now);
         if (
           !c.template_approved ||
           !c.whatsapp_token_oficial ||
@@ -2262,8 +2294,22 @@ function createMockDb({ companies = [], appointments = [], consents = [] } = {})
           sent: c.usage_period === period ? c.mensajes_enviados_mes || 0 : 0,
           reserved: 0,
         };
-        if (c.internal_owner_access !== true && quota.sent + quota.reserved >= c.limite_mensajes)
-          throw quotaError(c.plan_actual);
+        if (c.internal_owner_access !== true) {
+          if (quota.sent + quota.reserved >= plan.limit) throw quotaError(c.plan_actual);
+          if (plan.appointmentLimit) {
+            const covered = new Set();
+            for (const message of data.outbox.values()) {
+              if (
+                message.company_id === input.companyId &&
+                message.period === period &&
+                message.state !== "failed"
+              )
+                covered.add(message.reservation_id);
+            }
+            if (!covered.has(matches[0].id) && covered.size >= plan.appointmentLimit)
+              throw appointmentQuotaError(plan.appointmentLimit);
+          }
+        }
         quota.reserved++;
         data.usage.set(key, quota);
         const id = crypto.randomUUID();
@@ -2361,6 +2407,7 @@ function createApp({
   http = axios,
   authenticate = createAuthenticator(config),
   logger = console,
+  wakeAssistant = () => {},
 }) {
   const app = express();
   app.disable("x-powered-by");
@@ -2376,7 +2423,7 @@ function createApp({
       res.status(503).json({ status: "unavailable" });
     }
   });
-  app.get("/webhook", (req, res) => {
+  app.get(["/webhook", "/api/webhook"], (req, res) => {
     if (
       req.query["hub.mode"] !== "subscribe" ||
       !equalSecret(req.query["hub.verify_token"], config.verifyToken)
@@ -2394,7 +2441,7 @@ function createApp({
   });
   // Debe ir ANTES de express.json: la firma corresponde a los bytes originales.
   app.post(
-    "/webhook",
+    ["/webhook", "/api/webhook"],
     express.raw({ type: "application/json", limit: "5mb", inflate: false }),
     async (req, res) => {
       if (!verifyWebhook(req.body, req.get("X-Hub-Signature-256"), config.appSecret))
@@ -2418,7 +2465,7 @@ function createApp({
             config.signupEnabled === true || (config.signupTestCompanyIds || []).length > 0,
           ),
         ]);
-        if (db.chat) await db.chat.capture(extractChatEvents(body), deliveryEvents);
+        const queued = await db.chat?.capture(extractChatEvents(body), deliveryEvents);
         for (const receipt of deliveryEvents)
           logger.info?.(
             `[meta:delivery] ${JSON.stringify({
@@ -2428,6 +2475,7 @@ function createApp({
             })}`,
           );
         res.sendStatus(200);
+        if (queued) setImmediate(wakeAssistant);
       } catch {
         logger.error("[webhook] No se pudo persistir el evento.");
         res.sendStatus(503);
@@ -2607,16 +2655,89 @@ function startWorker(db, secret, logger = console) {
     await active;
   };
 }
-async function startServer() {
+function createBusinessAssistant({ config, db, scope, generate, http = axios, logger = console }) {
+  return createAssistantWorker({
+    store: db.assistant,
+    generate,
+    logger,
+    async send(job, text) {
+      const ownerId = await db.assistant.ownerForSender();
+      if (!ownerId)
+        throw new HttpError(
+          409,
+          "NUMBER_DISCONNECTED",
+          "El número del asistente no está conectado.",
+        );
+      const result = await sendChatReply(
+        { db, config, http, HttpError, logger, decryptToken },
+        {
+          companyId: scope.companyId,
+          ownerId,
+          id: job.conversation_id,
+          text,
+          key: job.id,
+          expectedPhoneId: scope.phoneId,
+        },
+      );
+      if (!result.messageId)
+        throw new HttpError(503, "SEND_OUTCOME_UNKNOWN", "Revisa el envío anterior.");
+      return result.messageId;
+    },
+  });
+}
+
+function readAssistantScope(env = process.env) {
+  if (!env.ASSISTANT_ENABLED || env.ASSISTANT_ENABLED === "false") return undefined;
+  if (env.ASSISTANT_ENABLED !== "true")
+    throw new Error("ASSISTANT_ENABLED debe ser true o false.");
+  if (!env.GEMINI_API_KEY?.trim())
+    throw new Error("Configura GEMINI_API_KEY antes de activar el asistente.");
+  const scope = {
+    companyId: env.ASSISTANT_COMPANY_ID,
+    phoneId: env.ASSISTANT_PHONE_ID,
+    businessPhone: env.ASSISTANT_BUSINESS_PHONE,
+  };
+  if (
+    !UUID.test(scope.companyId || "") ||
+    !META_ID.test(scope.phoneId || "") ||
+    !/^[1-9][0-9]{6,14}$/.test(scope.businessPhone || "")
+  )
+    throw new Error(
+      "Configura ASSISTANT_COMPANY_ID, ASSISTANT_PHONE_ID y ASSISTANT_BUSINESS_PHONE válidos.",
+    );
+  return scope;
+}
+
+async function startServer({ assistantScope, generateAssistantReply } = {}) {
   const config = readConfig();
-  const db = config.dbMode === "mock" ? createMockDb() : createPostgresDb(config);
+  assistantScope ??= readAssistantScope();
+  if (
+    (assistantScope || generateAssistantReply) &&
+    (config.dbMode !== "postgres" ||
+      (typeof generateAssistantReply !== "function" && !process.env.GEMINI_API_KEY) ||
+      !UUID.test(assistantScope?.companyId || "") ||
+      !META_ID.test(assistantScope?.phoneId || "") ||
+      !/^[1-9][0-9]{6,14}$/.test(assistantScope?.businessPhone || ""))
+  )
+    throw new Error("La configuración del asistente requiere proveedor y emisor válidos.");
+  const db =
+    config.dbMode === "mock" ? createMockDb() : createPostgresDb(config, undefined, assistantScope);
+  const assistant = assistantScope
+    ? createBusinessAssistant({
+        config,
+        db,
+        scope: assistantScope,
+        generate: generateAssistantReply,
+      })
+    : null;
   try {
     await db.health();
+    if (assistant) await db.assistant.health();
   } catch (error) {
     await db.close();
     throw error;
   } // Fallar antes de escuchar si falta la migración o la BD.
-  const app = createApp({ config, db });
+  const app = createApp({ config, db, wakeAssistant: assistant?.wake });
   const server = app.listen(config.port, config.host, () =>
     console.log(`[meta-cloud] Puerto ${config.port}; BD ${config.dbMode}.`),
   );
@@ -2632,6 +2753,7 @@ async function startServer() {
     throw error;
   }
   const stopWorker = startWorker(db, config.buttonSecret);
+  assistant?.wake();
   const stopAutomation = db.native
     ? startAutomationWorker({
         db,
@@ -2650,6 +2772,7 @@ async function startServer() {
       new Promise((resolve) => server.close(resolve)),
       stopWorker(),
       stopAutomation(),
+      assistant?.stop(),
     ]);
     await db.close();
     clearTimeout(timeout);
@@ -2692,5 +2815,7 @@ module.exports = {
   validateAutomation,
   deliverReminder,
   startWorker,
+  createBusinessAssistant,
+  readAssistantScope,
   startServer,
 };

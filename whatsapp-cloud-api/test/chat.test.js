@@ -4,7 +4,13 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { PGlite } = require("@electric-sql/pglite");
-const { createPostgresDb, createApp, encryptToken, HttpError } = require("../server");
+const {
+  createPostgresDb,
+  createApp,
+  createBusinessAssistant,
+  encryptToken,
+  HttpError,
+} = require("../server");
 const { extractChatEvents } = require("../chat");
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -13,7 +19,7 @@ const OWNER = "11111111-1111-4111-8111-111111111111",
 const PHONE = "584121111111",
   NUMBER = "1357561000784853",
   SECOND = "123456789012345";
-async function fixture(t) {
+async function fixture(t, assistantScope) {
   const sql = new PGlite();
   await sql.waitReady;
   t.after(() => sql.close());
@@ -29,6 +35,7 @@ async function fixture(t) {
       "automation.sql",
       "native-automation.sql",
       "chat.sql",
+      ...(assistantScope ? ["reservation-assistant.sql", "commercial-plans.sql"] : []),
     ])
       await sql.exec(
         fs
@@ -54,6 +61,11 @@ async function fixture(t) {
     `insert into whatsapp_cloud.companies(company_id,whatsapp_token_oficial,whatsapp_phone_id,whatsapp_acceso_aprobado,connection_state) values($1,$3,$4,true,'CONNECTED'),($2,$3,$5,true,'CONNECTED')`,
     [A, B, encryptToken("private-token", config.encryptionKey), NUMBER, SECOND],
   );
+  if (assistantScope)
+    await sql.query("update whatsapp_cloud.companies set display_phone=$2 where company_id=$1", [
+      A,
+      `+${assistantScope.businessPhone}`,
+    ]);
   const query = async (text, params = []) => {
     const r = await sql.query(text, params);
     return { rows: r.rows, rowCount: r.affectedRows || r.rows.length };
@@ -66,7 +78,7 @@ async function fixture(t) {
     },
     async end() {},
   };
-  const db = createPostgresDb(config, pool),
+  const db = createPostgresDb(config, pool, assistantScope),
     calls = [];
   const http = {
     async post(url, body) {
@@ -121,6 +133,95 @@ async function fixture(t) {
   const company = () => db.companies.findOne({ company_id: A, owner_id: OWNER });
   return { sql, db, query, config, http, calls, base, api, inbound, company };
 }
+
+test("el webhook firmado encola el asistente, deduplica y mantiene el chat humano", async (t) => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  t.after(() => {
+    if (apiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = apiKey;
+  });
+  const scope = { companyId: A, phoneId: NUMBER, businessPhone: "584220000000" };
+  const f = await fixture(t, scope);
+  const requests = [];
+  const worker = createBusinessAssistant({
+    config: f.config,
+    db: f.db,
+    scope,
+    http: f.http,
+    logger: { error() {} },
+    async generate(input) {
+      requests.push(input);
+      return requests.length === 1 ? "Planes: $20 USD." : "Claro, ya te comunico. [HANDOFF]\n";
+    },
+  });
+  async function event({ text, id = crypto.randomUUID(), type = "text", phoneId = NUMBER } = {}) {
+    const change = {
+      metadata: { phone_number_id: phoneId },
+      messages: [
+        {
+          type,
+          from: PHONE,
+          id: `wamid.${id}`,
+          timestamp: Math.floor(Date.now() / 1000),
+          text: { body: text },
+          button: type === "button" ? { text: "Confirmar" } : undefined,
+        },
+      ],
+    };
+    const body = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [{ changes: [{ field: "messages", value: change }] }],
+    });
+    const signature = crypto.createHmac("sha256", f.config.appSecret).update(body).digest("hex");
+    return fetch(f.base + "/api/webhook", {
+      method: "POST",
+      body,
+      headers: { "Content-Type": "application/json", "X-Hub-Signature-256": `sha256=${signature}` },
+    });
+  }
+  const price = { text: "¿Cuánto cuesta?", id: crypto.randomUUID() };
+  assert.equal((await event(price)).status, 200);
+  assert.equal((await event(price)).status, 200);
+  assert.equal((await event({ text: "Confirmar", type: "button" })).status, 200);
+  assert.equal((await event({ text: "Otro negocio", phoneId: SECOND })).status, 200);
+  assert.equal(f.calls.length, 0);
+  assert.equal(await worker.processNext(), true);
+  assert.equal(await worker.processNext(), false);
+  const reply = f.calls[0].body.text.body;
+  assert.match(reply, /\$599 MXN/);
+  assert.match(reply, /\$899 MXN/);
+  assert.match(reply, /Instalación gratuita/);
+  assert.doesNotMatch(reply, /\$20 USD/);
+  assert.equal(requests[0].temperature, 0.3);
+  assert.equal(requests[0].maxOutputTokens, 350);
+  assert.match(requests[0].system, /600 citas con avisos y 1,200 mensajes automáticos/);
+  assert.equal((await event({ text: "¿Me atiende alguien de tu equipo?" })).status, 200);
+  assert.equal((await event({ text: "También tengo una pregunta" })).status, 200);
+  assert.equal(await worker.processNext(), true);
+  assert.deepEqual(
+    requests[1].history.map(({ role }) => role),
+    ["user", "model", "user"],
+  );
+  assert.match(f.calls[1].body.text.body, /especialista de Codesc/);
+  assert.doesNotMatch(f.calls[1].body.text.body, /HANDOFF/);
+  assert.equal(await worker.processNext(), true);
+  assert.equal((await event({ text: "Mensaje en modo humano" })).status, 200);
+  assert.equal(await worker.processNext(), false);
+  assert.equal(f.calls.length, 2);
+  const { rows: history } = await f.query(
+    "select phone_number,content,state from whatsapp_cloud.whatsapp_chat_history",
+  );
+  assert.equal(history.length, 5);
+  assert.ok(history.every((row) => row.phone_number !== PHONE && row.content.startsWith("v1.")));
+  assert.equal(history.filter((row) => row.state === "skipped").length, 1);
+  assert.deepEqual((await f.query("select human_mode from whatsapp_cloud.whatsapp_handoff")).rows, [
+    { human_mode: true },
+  ]);
+  await f.sql.exec("reset role;set role authenticated");
+  for (const table of ["saas_knowledge_base", "whatsapp_chat_history", "whatsapp_handoff"])
+    await assert.rejects(f.query(`select * from whatsapp_cloud.${table}`), /permission denied/);
+});
 test("bandeja real: captura cifrada, deduplicación, permisos y aislamiento de números/empresas", async (t) => {
   const f = await fixture(t),
     event = f.inbound();

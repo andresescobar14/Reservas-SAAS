@@ -212,7 +212,7 @@ test("estado muestra revisión y alta pendiente sin permitir envíos", async (t)
 test("planes exactos, expiración y aprobación manual obligatoria", () => {
   assert.deepEqual(
     Object.fromEntries(Object.entries(PLANS).map(([p, x]) => [p, [x.priceMXN, x.limit]])),
-    { TRIAL: [0, 35], PRO: [599, 1000], PREMIUM: [999, 2500] },
+    { TRIAL: [0, 35], PRO: [599, 1200], PREMIUM: [899, 1200] },
   );
   assert.throws(() => validateCompany(company({ whatsapp_acceso_aprobado: false })), {
     status: 403,
@@ -237,7 +237,7 @@ test("planes exactos, expiración y aprobación manual obligatoria", () => {
       validateCompany(
         company({
           plan_actual: "PRO",
-          limite_mensajes: 1000,
+          limite_mensajes: 1200,
           subscription_ends_at: new Date(Date.now() - 1).toISOString(),
         }),
       ),
@@ -334,7 +334,7 @@ test("rechazos de negocio no llaman a Meta", async (t) => {
     { whatsapp_acceso_aprobado: false },
     { status_pago: "SUSPENDIDO" },
     { template_approved: false },
-    { plan_actual: "PRO", limite_mensajes: 1000, subscription_ends_at: null },
+    { plan_actual: "PRO", limite_mensajes: 1200, subscription_ends_at: null },
   ]) {
     const f = await serve(t, { db: fixture(patch) });
     const r = await f.send();
@@ -384,15 +384,16 @@ test("solicitudes simultáneas respetan la última unidad de cuota", async (t) =
   assert.equal(db.data.companies.get(COMPANY).mensajes_enviados_mes, 35);
 });
 test("PRO y PREMIUM bloquean su cuota y empiezan un nuevo bucket cada mes", async (t) => {
-  for (const [plan, limit] of [
-    ["PRO", 1000],
+  const limit = 1200;
+  for (const [plan, storedLimit] of [
+    ["PRO", limit],
     ["PREMIUM", 2500],
   ]) {
     const period = periodFor(company({ plan_actual: plan }));
     const f = await serve(t, {
       db: fixture({
         plan_actual: plan,
-        limite_mensajes: limit,
+        limite_mensajes: storedLimit,
         usage_period: period,
         mensajes_enviados_mes: limit,
       }),
@@ -404,7 +405,7 @@ test("PRO y PREMIUM bloquean su cuota y empiezan un nuevo bucket cada mes", asyn
     const nextMonth = await serve(t, {
       db: fixture({
         plan_actual: plan,
-        limite_mensajes: limit,
+        limite_mensajes: storedLimit,
         usage_period: "2000-01",
         mensajes_enviados_mes: limit,
       }),
@@ -875,5 +876,83 @@ test("PostgreSQL real: migración, reserva, contador y webhook transaccional", a
       )
     ).rows[0].allowed,
     false,
+  );
+
+  // Simula una cuenta comercial que ya existía antes de cambiar los precios.
+  await sql.exec(`ALTER TABLE whatsapp_cloud.companies
+    ALTER COLUMN limite_mensajes SET EXPRESSION AS (case plan_actual when 'TRIAL' then 35 when 'PRO' then 1000 else 2500 end),
+    ALTER COLUMN precio_mxn SET EXPRESSION AS (case plan_actual when 'TRIAL' then 0 when 'PRO' then 599 else 999 end)`);
+  await query(
+    "UPDATE whatsapp_cloud.companies SET plan_actual='PREMIUM', subscription_ends_at='2100-01-01' WHERE company_id=$1",
+    [COMPANY],
+  );
+  const commercialMigration = fs.readFileSync(
+    path.join(__dirname, "../commercial-plans.sql"),
+    "utf8",
+  );
+  await sql.exec(commercialMigration);
+  await sql.exec(commercialMigration);
+  const {
+    rows: [upgraded],
+  } = await query(
+    "SELECT precio_mxn, limite_mensajes FROM whatsapp_cloud.companies WHERE company_id=$1",
+    [COMPANY],
+  );
+  assert.deepEqual(upgraded, { precio_mxn: 899, limite_mensajes: 1200 });
+
+  const period = periodFor(company({ plan_actual: "PREMIUM" }));
+  const nextAppointment = crypto.randomUUID();
+  await query("UPDATE public.reservations SET status='confirmed' WHERE id=$1", [APPT]);
+  await query("INSERT INTO public.reservations VALUES($1,$2,$3,$4,'confirmed')", [
+    nextAppointment,
+    COMPANY,
+    OTHER,
+    "2100-01-02T17:00:00Z",
+  ]);
+  await query("INSERT INTO whatsapp_cloud.usage(company_id,period,sent) VALUES($1,$2,599)", [
+    COMPANY,
+    period,
+  ]);
+  await query(
+    `WITH covered AS (
+    INSERT INTO public.reservations(id,company_id,customer_id,starts_at,status)
+      SELECT gen_random_uuid(),$1,$2,'2100-01-03','confirmed' FROM generate_series(1,599)
+      RETURNING id
+  ) INSERT INTO whatsapp_cloud.outbox(id,company_id,idempotency_key,fingerprint,reservation_id,phone,phone_id,period,state)
+    SELECT id,$1,id::text,'test',id,$3,$4,$5,'sent' FROM covered`,
+    [COMPANY, OTHER, PHONE, PHONE_ID, period],
+  );
+  await sql.exec("SET ROLE reserva_whatsapp");
+
+  const lastAppointment = await db.reserve(
+    { ...input, idempotencyKey: crypto.randomUUID() },
+    OWNER,
+  );
+  await db.finish(lastAppointment.id, "sent", "wamid.commercial-confirmation");
+  const secondNotice = await db.reserve({ ...input, idempotencyKey: crypto.randomUUID() }, OWNER);
+  await db.finish(secondNotice.id, "sent", "wamid.commercial-reminder");
+  await assert.rejects(
+    () =>
+      db.reserve(
+        {
+          ...input,
+          reservationId: nextAppointment,
+          time: "11:00",
+          idempotencyKey: crypto.randomUUID(),
+        },
+        OWNER,
+      ),
+    {
+      code: "APPOINTMENT_LIMIT",
+    },
+  );
+  assert.deepEqual(
+    (
+      await query(
+        "SELECT sent,reserved FROM whatsapp_cloud.usage WHERE company_id=$1 AND period=$2",
+        [COMPANY, period],
+      )
+    ).rows[0],
+    { sent: 601, reserved: 0 },
   );
 });

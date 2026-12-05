@@ -1,8 +1,12 @@
 *
 !package.json
 !package-lock.json
+!commercial-plans.json
 !server.js
 !native-automation.js
 !chat.js
 !quiet-hours.js
 !public-booking.js
+!src/
+!src/services/
+!src/services/*.mts

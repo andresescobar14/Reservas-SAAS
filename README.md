@@ -2,6 +2,8 @@
 
 Base local de un SaaS B2B para gestionar reservas y clientes, construida según `planificacion.md`.
 
+Contexto actualizado del objetivo, la arquitectura, las funciones y los pendientes: [Continuar el desarrollo de Reservas SaaS](docs/contexto-proyecto.md). Incluye el estado de activación del asistente comercial y el orden de despliegue.
+
 ## WhatsApp y automatización propia
 
 La integración vigente utiliza un número registrado directamente en WhatsApp Cloud API y un worker persistente de Railway. PostgreSQL programa confirmación al reservar y un recordatorio previo, con consentimiento, cuota e idempotencia por empresa. El dashboard permite gestionar la conexión, revisar las dos plantillas, activar/pausar los envíos y consultar su cola. Cal.com puede enviar sus webhooks firmados directamente al servidor; Make está desactivado por defecto. Guía de instalación, pruebas y límites actuales: [WhatsApp sin Make](docs/whatsapp-sin-make.md).
@@ -14,7 +16,7 @@ Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, shadcn/ui (Radix)
 
 ## Interfaz y precios
 
-La aplicación arranca en **modo oscuro** y ofrece un botón (sol/luna) para cambiar a modo claro; la elección se guarda en `localStorage` (`reserva-theme`). El verde es el color principal en botones, enlaces, focus e iconos. La portada adapta la composición de Reflect Notes a superficies blancas, navegación flotante y tarjetas con brillo interior. La sección `/#precios` sigue las dos columnas de la referencia de Unicorn Studio: prueba de **14 días gratis** y **Reservas Pro por $499 MXN al mes**.
+La aplicación arranca en **modo oscuro** y ofrece un botón (sol/luna) para cambiar a modo claro; la elección se guarda en `localStorage` (`reserva-theme`). El verde es el color principal en botones, enlaces, focus e iconos. La portada adapta la composición de Reflect Notes a superficies blancas, navegación flotante y tarjetas con brillo interior. Los planes actuales son **Esencial por $599 MXN/mes** y **Pro con Agente de IA por $899 MXN/mes**, ambos con instalación gratuita y hasta 600 citas con avisos y 1,200 mensajes automáticos al mes. La portada ofrece reservar una demostración.
 
 Los precios se editan en `lib/pricing.ts` y se reutilizan en `/suscripcion`. Los pagos reales requieren conectar el checkout y su webhook; mostrar un precio no activa cobros. El motor QR anterior se conserva como compatibilidad local; la integración vigente usa Meta y automatización propia. La integración directa con Google Calendar sigue pendiente.
 

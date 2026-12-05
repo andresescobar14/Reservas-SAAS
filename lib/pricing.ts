@@ -1,23 +1,27 @@
-// Importes de presentación. La activación del plan depende de un pago validado en backend.
+import commercialPlans from "../whatsapp-cloud-api/commercial-plans.json";
+
+const counts = new Intl.NumberFormat("es-MX");
+
 export const pricing = {
-  trialDays: 14,
-  monthlyAmount: 499,
   currency: "MXN",
   period: "mes",
+  installation: "Instalación gratis",
+  plans: (["PRO", "PREMIUM"] as const).map((id) => {
+    const plan = commercialPlans[id];
+    return {
+      id,
+      ...plan,
+      features: [
+        "Panel web para agendar y gestionar citas",
+        "Confirmación automática por WhatsApp al agendar",
+        "Recordatorio automático por WhatsApp 24 h o 1 h antes",
+        `Hasta ${counts.format(plan.appointmentLimit)} citas con avisos y ${counts.format(plan.limit)} mensajes automáticos al mes`,
+        ...(id === "PREMIUM"
+          ? [
+              "Agente de IA para atender por WhatsApp 24/7 con tus precios, servicios, horarios y preguntas frecuentes",
+            ]
+          : []),
+      ],
+    };
+  }),
 } as const;
-
-export const trialFeatures = [
-  "Calendario semanal y mensual",
-  "Registro y gestión de reservas",
-  "Directorio e historial de clientes",
-  "Un espacio privado para tu negocio",
-  "Verificación de correo opcional",
-] as const;
-
-export const monthlyFeatures = [
-  "Agenda y directorio de clientes",
-  "Acceso continuo a tu agenda",
-  "Reservas y clientes en un solo lugar",
-  "Historial de citas siempre a mano",
-  "Una suscripción para tu negocio",
-] as const;

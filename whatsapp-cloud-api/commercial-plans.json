@@ -1,0 +1,14 @@
+{
+  "PRO": {
+    "name": "Plan Esencial",
+    "priceMXN": 599,
+    "limit": 1200,
+    "appointmentLimit": 600
+  },
+  "PREMIUM": {
+    "name": "Plan Pro con Agente de IA",
+    "priceMXN": 899,
+    "limit": 1200,
+    "appointmentLimit": 600
+  }
+}

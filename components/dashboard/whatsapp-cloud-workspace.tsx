@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Check, CircleHelp, Cloud, LoaderCircle, RefreshCw, ShieldCheck } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { brand } from "@/lib/brand";
+import { pricing } from "@/lib/pricing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { WhatsAppConnectPanel } from "@/components/dashboard/whatsapp-connect-panel";
@@ -267,7 +268,7 @@ export function WhatsAppCloudWorkspace({
                   : status?.plan === "TRIAL"
                     ? "TRIAL · 35 mensajes totales durante 7 días. El envío requiere aprobación manual."
                     : status?.plan
-                      ? `${status.plan} · Mensajes aceptados por Meta durante el mes actual.`
+                      ? `${pricing.plans.find((plan) => plan.id === status.plan)?.name ?? status.plan} · Mensajes aceptados por Meta durante el mes actual.`
                       : "El administrador debe activar el plan y configurar el número antes del primer envío."}
               </p>
               <p className="mt-3 text-sm leading-6 text-slate-500">

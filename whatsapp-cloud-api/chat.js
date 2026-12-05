@@ -38,6 +38,7 @@ function extractChatEvents(body) {
         const supported = typeof text === "string" && text.length > 0;
         events.push({
           phoneId,
+          sourceType: m.type === "text" && typeof m.text?.body !== "string" ? null : m.type,
           peer,
           phone: PHONE.test(m.from || "") ? m.from : null,
           name: String(contact?.profile?.name || "").slice(0, 120),
@@ -64,6 +65,7 @@ function createChatStore({
   HttpError,
   findCompany,
   validateCompany,
+  assistant,
 }) {
   const enc = (value) => encryptToken(JSON.stringify(value), config.encryptionKey);
   const dec = (value) => JSON.parse(decryptToken(value, config.encryptionKey));
@@ -106,7 +108,8 @@ function createChatStore({
   const store = {
     async capture(events, receipts = []) {
       if (!events.length && !receipts.length) return;
-      await tx(async (client) => {
+      return tx(async (client) => {
+        let queued = false;
         for (const event of events) {
           const company = (
             await client.query(
@@ -133,6 +136,8 @@ function createChatStore({
               `update whatsapp_cloud.chat_conversations set last_inbound_at=greatest(last_inbound_at,$3::timestamptz),updated_at=greatest(updated_at,$3::timestamptz) where company_id=$1 and id=$2`,
               [company.company_id, c.id, event.sentAt],
             );
+          if (inserted.rowCount && assistant && (await assistant.enqueue(client, event, c)))
+            queued = true;
         }
         for (const receipt of receipts)
           await client.query(
@@ -148,6 +153,7 @@ function createChatStore({
               receipt.timestamp,
             ],
           );
+        return queued;
       });
     },
     async list(company, before) {
@@ -249,7 +255,7 @@ function createChatStore({
         [company.company_id, id, messageId],
       );
     },
-    async reserveReply(companyId, ownerId, id, text, key) {
+    async reserveReply(companyId, ownerId, id, text, key, expectedPhoneId = null) {
       return tx(async (client) => {
         const company = await findCompany(
           { company_id: companyId, owner_id: ownerId },
@@ -260,6 +266,7 @@ function createChatStore({
         if (
           !company.whatsapp_token_oficial ||
           company.connection_state !== "CONNECTED" ||
+          (expectedPhoneId && expectedPhoneId !== company.whatsapp_phone_id) ||
           (company.token_expires_at && Date.parse(company.token_expires_at) <= Date.now())
         )
           error(403, "NUMBER_DISCONNECTED", "Revisa la conexión y la credencial de WhatsApp.");
@@ -308,12 +315,14 @@ function createChatStore({
             "WINDOW_CLOSED",
             "La ventana de 24 horas está cerrada. Usa una plantilla aprobada.",
           );
-        const recent = (
-          await client.query(
-            "select id from whatsapp_cloud.chat_messages where company_id=$1 and direction='outgoing' and created_at>now()-interval '1 second' limit 1",
-            [companyId],
-          )
-        ).rows[0];
+        const recent =
+          !expectedPhoneId &&
+          (
+            await client.query(
+              "select id from whatsapp_cloud.chat_messages where company_id=$1 and direction='outgoing' and created_at>now()-interval '1 second' limit 1",
+              [companyId],
+            )
+          ).rows[0];
         if (recent) error(429, "SLOW_DOWN", "Espera un segundo antes de enviar otro mensaje.");
         const row = (
           await client.query(
@@ -386,6 +395,66 @@ function createChatStore({
     },
   };
   return store;
+}
+
+async function sendChatReply(
+  { db, config, http, HttpError, logger, decryptToken },
+  { companyId, ownerId, id, text, key, expectedPhoneId },
+) {
+  const reserved = await db.chat.reserveReply(companyId, ownerId, id, text, key, expectedPhoneId);
+  if (reserved.replayed) return { message: reserved.message, replayed: true };
+  let token;
+  try {
+    token = decryptToken(reserved.company.whatsapp_token_oficial, config.encryptionKey);
+  } catch {
+    await db.chat.finishReply(reserved.row.id, companyId, "failed");
+    throw new HttpError(503, "TOKEN_INVALID", "Revisa la credencial de la empresa.");
+  }
+  let messageId;
+  try {
+    const response = await http.post(
+      `https://graph.facebook.com/${config.graphVersion}/${reserved.company.whatsapp_phone_id}/messages`,
+      {
+        messaging_product: "whatsapp",
+        to: reserved.phone,
+        type: "text",
+        text: { body: text, preview_url: false },
+      },
+      {
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        timeout: 12000,
+        maxRedirects: 0,
+        maxBodyLength: 32768,
+        maxContentLength: 65536,
+      },
+    );
+    messageId = response.data?.messages?.[0]?.id;
+    if (typeof messageId !== "string" || !messageId.startsWith("wamid.") || messageId.length > 512)
+      throw new Error("Unknown result");
+  } catch (e) {
+    const rejected = e.response?.status >= 400 && e.response?.status < 500;
+    await db.chat.finishReply(reserved.row.id, companyId, rejected ? "failed" : "unknown");
+    throw new HttpError(
+      rejected ? 502 : 503,
+      rejected ? "META_REJECTED" : "SEND_OUTCOME_UNKNOWN",
+      rejected
+        ? "Meta rechazó el mensaje. Actualiza el estado antes de volver a intentarlo."
+        : "El resultado del envío es incierto. No lo repitas con otra clave.",
+    );
+  }
+  try {
+    return {
+      message: await db.chat.finishReply(reserved.row.id, companyId, "accepted", messageId),
+      messageId,
+    };
+  } catch {
+    logger.error("[chat] Meta aceptó el mensaje; requiere conciliación de su estado.");
+    throw new HttpError(
+      503,
+      "SEND_OUTCOME_UNKNOWN",
+      "Meta aceptó el mensaje. No repitas el envío; revisa su estado.",
+    );
+  }
 }
 
 function installChatRoutes(
@@ -469,64 +538,12 @@ function installChatRoutes(
           "INVALID_MESSAGE",
           "Escribe hasta 4096 caracteres y usa una clave de envío válida.",
         );
-      const reserved = await db.chat.reserveReply(companyId, ownerId, id, text.trim(), key);
-      if (reserved.replayed) return res.json({ message: reserved.message, replayed: true });
-      let token;
-      try {
-        token = decryptToken(reserved.company.whatsapp_token_oficial, config.encryptionKey);
-      } catch {
-        await db.chat.finishReply(reserved.row.id, companyId, "failed");
-        throw new HttpError(503, "TOKEN_INVALID", "Revisa la credencial de la empresa.");
-      }
-      let messageId;
-      try {
-        const response = await http.post(
-          `https://graph.facebook.com/${config.graphVersion}/${reserved.company.whatsapp_phone_id}/messages`,
-          {
-            messaging_product: "whatsapp",
-            to: reserved.phone,
-            type: "text",
-            text: { body: text.trim(), preview_url: false },
-          },
-          {
-            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-            timeout: 12000,
-            maxRedirects: 0,
-            maxBodyLength: 32768,
-            maxContentLength: 65536,
-          },
-        );
-        messageId = response.data?.messages?.[0]?.id;
-        if (
-          typeof messageId !== "string" ||
-          !messageId.startsWith("wamid.") ||
-          messageId.length > 512
-        )
-          throw new Error("Unknown result");
-      } catch (e) {
-        const rejected = e.response?.status >= 400 && e.response?.status < 500;
-        await db.chat.finishReply(reserved.row.id, companyId, rejected ? "failed" : "unknown");
-        throw new HttpError(
-          rejected ? 502 : 503,
-          rejected ? "META_REJECTED" : "SEND_OUTCOME_UNKNOWN",
-          rejected
-            ? "Meta rechazó el mensaje. Actualiza el estado antes de volver a intentarlo."
-            : "El resultado del envío es incierto. No lo repitas con otra clave.",
-        );
-      }
-      try {
-        res.json({
-          message: await db.chat.finishReply(reserved.row.id, companyId, "accepted", messageId),
-        });
-      } catch {
-        logger.error("[chat] Meta aceptó el mensaje; requiere conciliación de su estado.");
-        throw new HttpError(
-          503,
-          "SEND_OUTCOME_UNKNOWN",
-          "Meta aceptó el mensaje. No repitas el envío; revisa su estado.",
-        );
-      }
+      const result = await sendChatReply(
+        { db, config, http, HttpError, logger, decryptToken },
+        { companyId, ownerId, id, text: text.trim(), key },
+      );
+      res.json({ message: result.message, ...(result.replayed ? { replayed: true } : {}) });
     }),
   );
 }
-module.exports = { extractChatEvents, createChatStore, installChatRoutes };
+module.exports = { extractChatEvents, createChatStore, installChatRoutes, sendChatReply };

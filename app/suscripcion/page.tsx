@@ -6,16 +6,17 @@ import { requireCompany } from "@/lib/tenant";
 import { hasActiveSubscription, trialDaysRemaining } from "@/lib/subscription";
 import { signOut } from "@/app/actions/auth";
 import { pricing } from "@/lib/pricing";
-import { brand } from "@/lib/brand";
+import { ownerBookingPath } from "@/lib/public-booking";
 
 export default async function SubscriptionPage() {
   const { company } = await requireCompany();
   const active = hasActiveSubscription(company);
-  const checkout = process.env.BILLING_CHECKOUT_URL;
-  const validCheckout =
-    checkout && URL.canParse(checkout) && new URL(checkout).protocol === "https:" ? checkout : null;
+  const checkouts = {
+    PRO: process.env.BILLING_ESSENTIAL_CHECKOUT_URL,
+    PREMIUM: process.env.BILLING_PRO_CHECKOUT_URL,
+  };
   return (
-    <main className="mx-auto flex min-h-screen max-w-lg flex-col items-center justify-center px-6 py-16 text-center">
+    <main className="mx-auto flex min-h-screen max-w-4xl flex-col items-center justify-center px-6 py-16 text-center">
       <Brand />
       <span className="mt-12 flex size-16 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
         {active ? <CreditCard size={27} /> : <LockKeyhole size={27} />}
@@ -32,46 +33,66 @@ export default async function SubscriptionPage() {
               : `${company.name} tiene una suscripción activa.`
           : "Tu prueba ha terminado o tu suscripción requiere atención. Activa tu plan para volver a gestionar tus reservas."}
       </p>
-      <div className="pricing-glow mt-7 w-full rounded-2xl px-6 py-7">
-        <div className="relative z-10">
-          <h2 className="text-xl font-medium">
-            {company.internal_owner_access ? "Cuenta del propietario" : brand.proPlan}
-          </h2>
-          <p className="mt-3 text-4xl font-medium text-slate-900">
-            {company.internal_owner_access ? "Sin límite interno" : `$${pricing.monthlyAmount}`}
-            {!company.internal_owner_access && (
-              <span className="ml-2 text-base font-normal text-slate-600">
-                {pricing.currency} / {pricing.period}
-              </span>
-            )}
-          </p>
+      {company.internal_owner_access ? (
+        <section className="pricing-glow mt-7 w-full max-w-lg rounded-2xl px-6 py-7">
+          <h2 className="text-xl font-medium">Cuenta del propietario</h2>
+          <p className="mt-3 text-4xl font-medium text-slate-900">Sin límite interno</p>
           <p className="mt-3 text-base leading-7 text-slate-600">
-            {company.internal_owner_access
-              ? "Las tarifas y los límites de Meta siguen aplicándose al uso de WhatsApp."
-              : `${pricing.trialDays} días gratis para empezar. Una agenda más simple para tu negocio.`}
+            Las tarifas y los límites de Meta siguen aplicándose al uso de WhatsApp.
           </p>
-        </div>
-      </div>
-      <div className="mt-7 w-full space-y-3 rounded-xl border border-slate-200 p-6 text-left">
-        {[
-          "Calendario y reservas de tu negocio",
-          "Directorio e historial de clientes",
-          "Tus datos permanecen en tu espacio",
-        ].map((text) => (
-          <p key={text} className="flex items-center gap-3 text-base text-slate-600">
-            <Check size={16} className="text-emerald-600" />
-            {text}
-          </p>
-        ))}
-      </div>
-      {company.internal_owner_access ? null : validCheckout ? (
-        <Button asChild className="mt-7 h-11 w-full">
-          <a href={validCheckout}>Continuar al pago</a>
-        </Button>
+        </section>
       ) : (
-        <p className="mt-7 rounded-xl bg-amber-50 p-4 text-sm leading-6 text-amber-800">
-          La pantalla de suscripción está preparada. El proveedor de pagos aún no está configurado.
-        </p>
+        <div className="mt-7 grid w-full gap-5 text-left md:grid-cols-2">
+          {pricing.plans.map((plan) => {
+            const checkout = checkouts[plan.id];
+            const validCheckout =
+              checkout && URL.canParse(checkout) && new URL(checkout).protocol === "https:";
+            return (
+              <section
+                key={plan.id}
+                className="flex flex-col rounded-2xl border border-slate-200 p-6"
+              >
+                <h2 className="text-xl font-medium">{plan.name}</h2>
+                <p className="mt-3 text-4xl font-medium text-slate-900">
+                  ${plan.priceMXN}
+                  <span className="ml-2 text-base font-normal text-slate-600">
+                    {pricing.currency}/{pricing.period}
+                  </span>
+                </p>
+                <p className="mt-2 font-medium text-emerald-700">{pricing.installation}</p>
+                <ul className="my-6 space-y-3">
+                  {plan.features.map((feature) => (
+                    <li
+                      key={feature}
+                      className="flex items-start gap-3 text-sm leading-6 text-slate-600"
+                    >
+                      <Check
+                        size={16}
+                        aria-hidden="true"
+                        className="mt-1 shrink-0 text-emerald-600"
+                      />
+                      {feature}
+                    </li>
+                  ))}
+                </ul>
+                <Button asChild className="mt-auto h-11 w-full">
+                  {validCheckout ? (
+                    <a href={checkout} aria-label={`Continuar al pago de ${plan.name}`}>
+                      Continuar al pago
+                    </a>
+                  ) : (
+                    <Link
+                      href={ownerBookingPath}
+                      aria-label={`Reservar una demostración de ${plan.name}`}
+                    >
+                      Reservar una demostración
+                    </Link>
+                  )}
+                </Button>
+              </section>
+            );
+          })}
+        </div>
       )}
       {active && (
         <Link href="/dashboard/calendario" className="mt-6 text-sm font-medium text-emerald-700">

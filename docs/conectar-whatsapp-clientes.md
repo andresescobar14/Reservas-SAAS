@@ -43,7 +43,7 @@ El flujo base envía **dos mensajes automáticos por reserva**: confirmación al
 
 El calendario de Reservas funciona sin herramientas externas. Cal.com es opcional y se conecta por webhook firmado; las respuestas de WhatsApp modifican Reservas, sin prometer escritura de vuelta en Cal.com. Consulta [la guía completa de operación](whatsapp-sin-make.md).
 
-Las cuotas actuales del motor son TRIAL de siete días y 35 mensajes totales, sujeto a aprobación manual; PRO de 1.000 mensajes al mes; PREMIUM de 2.500. No acreditan que Meta habilite la cuenta ni garantizan entrega. Los precios comerciales quedan pendientes de revisión por el propietario.
+El código de planes asigna 35 mensajes a toda la prueba de siete días, con aprobación manual. Esencial (`PRO`, $599 MXN/mes) y Pro con Agente de IA (`PREMIUM`, $899 MXN/mes) incluyen instalación gratuita y hasta 600 citas con avisos y 1,200 mensajes automáticos al mes. Para actualizar una instalación existente, consulta el orden de despliegue en [el README de WhatsApp Cloud API](../whatsapp-cloud-api/README.md).
 
 La pantalla del número mostró anteriormente **250 clientes/24 h**. No equivale a 250 mensajes diarios, una cuota mensual o 250 empresas clientes; tampoco prevalece sobre una desactivación. Consultar el nivel vigente en Meta después de resolver la restricción.
 

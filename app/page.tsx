@@ -27,7 +27,7 @@ import {
 } from "@/components/marketing/motion";
 import { SiteHeader } from "@/components/marketing/site-header";
 import { Button } from "@/components/ui/button";
-import { monthlyFeatures, pricing } from "@/lib/pricing";
+import { pricing } from "@/lib/pricing";
 import { brand } from "@/lib/brand";
 import { ownerBookingPath } from "@/lib/public-booking";
 
@@ -340,7 +340,7 @@ export default function HomePage() {
                   <span className="landing-accent-text">Mucho más tiempo.</span>
                 </h2>
                 <p className="mt-6 text-lg leading-8 text-slate-600">
-                  Conoce {brand.proPlan} y reserva una demostración para ver cómo funciona.
+                  Elige el plan de tu negocio y reserva una demostración.
                 </p>
               </motion.div>
               <motion.div
@@ -348,53 +348,57 @@ export default function HomePage() {
                 initial="hidden"
                 whileInView="visible"
                 viewport={revealViewport}
-                className="mx-auto mt-16 max-w-xl"
+                className="mx-auto mt-16 grid max-w-5xl gap-6 md:grid-cols-2"
               >
-                <motion.article
-                  variants={fadeUp}
-                  aria-labelledby="monthly-plan-title"
-                  className="landing-pro beam relative flex flex-col rounded-2xl border-2 border-primary bg-white p-8 md:p-10"
-                >
-                  <h3 id="monthly-plan-title" className="text-2xl font-medium tracking-tight">
-                    {brand.proPlan}
-                  </h3>
-                  <p className="mt-3 text-base leading-7 text-slate-600">
-                    Agenda, clientes y recordatorios para tu negocio.
-                  </p>
-                  <p className="mt-7 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                    <span className="text-[64px] leading-none font-medium tracking-[-0.05em]">
-                      ${pricing.monthlyAmount}
-                    </span>
-                    <span className="text-base text-slate-500">
-                      {pricing.currency} / {pricing.period}
-                    </span>
-                  </p>
-                  <div className="my-7 h-px bg-emerald-100" aria-hidden="true" />
-                  <ul className="space-y-4" aria-label={`Funciones del plan ${brand.proPlan}`}>
-                    {monthlyFeatures.map((feature) => (
-                      <li
-                        key={feature}
-                        className="flex items-start gap-3 text-base leading-6 text-slate-700"
-                      >
-                        <CircleCheck
-                          size={18}
-                          strokeWidth={1.5}
-                          className="mt-0.5 shrink-0 text-emerald-600"
-                          aria-hidden="true"
-                        />
-                        {feature}
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="mt-auto pt-9">
-                    <Button asChild className="landing-cta h-12 w-full text-base">
-                      <Link href={ownerBookingPath}>
-                        Reservar ahora
-                        <ArrowUpRight size={17} aria-hidden="true" />
-                      </Link>
-                    </Button>
-                  </div>
-                </motion.article>
+                {pricing.plans.map((plan) => (
+                  <motion.article
+                    key={plan.id}
+                    variants={fadeUp}
+                    aria-labelledby={`plan-title-${plan.id}`}
+                    className="landing-pro beam relative flex flex-col rounded-2xl border-2 border-primary bg-white p-7 lg:p-10"
+                  >
+                    <h3
+                      id={`plan-title-${plan.id}`}
+                      className="text-2xl font-medium tracking-tight"
+                    >
+                      {plan.name}
+                    </h3>
+                    <p className="mt-7 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                      <span className="text-[64px] leading-none font-medium tracking-[-0.05em]">
+                        ${plan.priceMXN}
+                      </span>
+                      <span className="text-base text-slate-500">
+                        {pricing.currency}/{pricing.period}
+                      </span>
+                    </p>
+                    <p className="mt-3 font-medium text-emerald-700">{pricing.installation}</p>
+                    <div className="my-7 h-px bg-emerald-100" aria-hidden="true" />
+                    <ul className="space-y-4" aria-label={`Funciones de ${plan.name}`}>
+                      {plan.features.map((feature) => (
+                        <li
+                          key={feature}
+                          className="flex items-start gap-3 text-base leading-6 text-slate-700"
+                        >
+                          <CircleCheck
+                            size={18}
+                            strokeWidth={1.5}
+                            className="mt-0.5 shrink-0 text-emerald-600"
+                            aria-hidden="true"
+                          />
+                          {feature}
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="mt-auto pt-9">
+                      <Button asChild className="landing-cta h-12 w-full text-base">
+                        <Link href={ownerBookingPath}>
+                          Reservar ahora
+                          <ArrowUpRight size={17} aria-hidden="true" />
+                        </Link>
+                      </Button>
+                    </div>
+                  </motion.article>
+                ))}
               </motion.div>
               <motion.div
                 variants={fadeUp}

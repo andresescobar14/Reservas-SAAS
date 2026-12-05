@@ -37,6 +37,7 @@ const reasons: Record<string, string> = {
   NUMBER_DISCONNECTED: "Vuelve a conectar WhatsApp",
   META_NOT_CONFIGURED: "Revisa número y plantillas",
   MESSAGE_LIMIT: "Límite de mensajes alcanzado",
+  APPOINTMENT_LIMIT: "Límite de citas con avisos alcanzado",
   RESCHEDULE_REQUESTED: "El cliente solicitó cambiar la fecha",
   APPOINTMENT_PAST: "La fecha de la reserva ya pasó",
   SEND_OUTCOME_UNKNOWN: "Resultado incierto: no se reenviará automáticamente",
