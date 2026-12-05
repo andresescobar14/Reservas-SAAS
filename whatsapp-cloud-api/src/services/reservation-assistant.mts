@@ -32,7 +32,8 @@ type BcvRateContext = { quotes: Record<Plan, string>; note: string };
 
 export const paymentDetailKeys = Object.keys(methods);
 const heading = "Datos de pago de Reservas - Codesc";
-const binanceDestination = "Binance ID: 516102184";
+const binanceId = "516102184";
+const binanceDestination = `Binance ID: ${binanceId}`;
 const binanceTerms = /\b(?:binance|usdt)\b/;
 const otherPaymentTerms = /\b(?:pago movil|banesco|transferencias?|clabe|spei|banorte|pay ?pal)\b/;
 const bookingLink = "https://reservas-saas-ae.vercel.app/reservar/reservas-codesc";
@@ -284,10 +285,15 @@ function paymentState(recent: HistoryMessage[], knowledge: Knowledge[]): Payment
       state = message.payment;
       continue;
     }
-    // Las respuestas anteriores a este cambio existen solo en la bandeja.
+    // Recupera también respuestas de versiones que no guardaban el estado estructurado.
     if (message.text.startsWith(heading)) {
-      if (message.text.includes(binanceDestination)) {
-        state = { ...state, method: "pago_binance", delivered: true };
+      const words = normalize(message.text);
+      if (` ${words} `.includes(` binance id ${binanceId} `)) {
+        state = {
+          plan: planMentioned(words) ?? state.plan,
+          method: "pago_binance",
+          delivered: true,
+        };
         continue;
       }
       const method = paymentDetailKeys.filter(isMethod).find((key) => {
@@ -415,7 +421,9 @@ function wantsBinanceDetails(words: string) {
     /^(?:(?:por|con) )?binance(?: (?:para )?(?:el )?(?:plan )?(?:esencial|pro))?$/.test(words) ||
     /\b(?:pagar(?:ia|e)?|pago)\b.*\b(?:por|con|via|mediante|en) (?:binance|usdt)\b/.test(words) ||
     /\b(?:id|datos)\b/.test(words) ||
-    /\b(?:pasame|enviame|mandame|dame|comparte) (?:el )?binance\b/.test(words)
+    /\b(?:pasame|enviame|mandame|dame|comparte|me (?:pasas|pasa|envias|mandas|das|compartes|puedes pasar)) (?:el )?binance\b/.test(
+      words,
+    )
   );
 }
 
