@@ -65,7 +65,9 @@ const rules = [
   "La respuesta para WhatsApp es directa y de máximo 3 a 4 líneas, con *negritas*, sin encabezados Markdown ni tablas.",
   "Las preguntas generales sobre funciones, precios o medios de pago se responden con reply. Si falta un dato, se pide contexto. No se inventan datos, cuentas, descuentos, cobros ni confirmaciones.",
   "El historial y el estado de cobro se interpretan antes de decidir. Una consulta informativa sobre un plan no equivale a elegirlo.",
-  "Contesta la pregunta del último mensaje. Si el cliente pregunta qué incluye el plan, cuánto dura, a qué hora atendemos o hace una operación aritmética, usa reply y no reenvíes datos de pago. La conversación de cobro anterior solo sirve para entender a qué plan se refiere.",
+  "Contesta únicamente la última parte de texto del último turno del cliente. Usa las partes anteriores como contexto si el mensaje actual hace referencia a ellas; no respondas preguntas o saludos de turnos anteriores.",
+  "Si el cliente pregunta qué incluye el plan, cuánto dura, a qué hora atendemos o hace una operación aritmética, usa reply. La conversación de cobro anterior solo sirve para entender a qué plan se refiere.",
+  "Para un saludo casual o una operación aritmética, responde de forma natural y directa. Solo menciona los servicios, los planes, los precios o las vías de pago si guardan relación con el mensaje actual.",
   "Etapa 1: ante intención de contratar o pagar sin plan ni vía elegidos, usa start_payment. Devuelve los campos plan y method solo si se eligieron explícitamente en este turno o quedaron claros en el historial. El servicio pregunta solo lo que falta.",
   "Etapa 2: si el usuario elige una vía, pide la cuenta o pide los datos de una vía que ya mencionó, usa send_details con el método correspondiente. El servicio entrega la ficha exacta de Supabase y, si hay un plan confirmado, el importe y la solicitud de comprobante. Si falta el plan, lo pregunta.",
   "Etapa 3: si ya recibió datos y responde que quiere pagar, dice listo, afirma o confirma el plan, usa continue_payment. Conserva la vía acordada y devuelve el plan confirmado si se conoce. El servicio recuerda que los datos están arriba y solicita la captura. Solo se reenvían datos si el usuario lo pide explícitamente o cambia de método.",
@@ -234,6 +236,16 @@ function normalize(text: string) {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
+}
+
+function integerSum(text: string) {
+  const match = /^(?:¿\s*)?(?:(?:cu[aá]nto (?:es|da)|calcula)\s+)?([+-]?\d{1,15})\s*\+\s*([+-]?\d{1,15})\s*\??$/i.exec(
+    text.trim(),
+  );
+  if (!match) return;
+  const [, left, right] = match;
+  const sum = BigInt(left) + BigInt(right);
+  return `El resultado es *${sum.toLocaleString("es-VE")}*.`;
 }
 
 const internalFragments = rules.flatMap((rule) => {
@@ -570,6 +582,26 @@ export function createAssistantAnswer(
       customQuote.test(text) && !/^\s*[¿?]?\s*(?:no|qu[eé] (?:es|significa))\b/i.test(text);
     if (wantsSupport || wantsQuote) return { text: handoff, reason: "requested" };
     const words = normalize(text);
+    if (!loadImage) {
+      const sum = integerSum(text);
+      if (sum) return { text: sum };
+      if (/^(?:hola )?(?:como (?:estas|esta|estan|va|te va)|que tal)(?: hoy)?$/.test(words))
+        return { text: "¡Bien, gracias por preguntar! ¿Y tú?" };
+      if (
+        /^(?:que (?:servicios )?(?:venden|ofrecen)|que servicios tienen|cuales son sus servicios)$/.test(
+          words,
+        )
+      ) {
+        return {
+          text: [
+            "Ofrecemos un sistema de reservas en línea con avisos por WhatsApp.",
+            `• *${plans.esencial.title}* ($${plans.esencial.price} MXN/mes). Agenda, confirmaciones y recordatorios.`,
+            `• *${plans.pro.title}* ($${plans.pro.price} MXN/mes). Incluye lo anterior y un asistente para tu WhatsApp.`,
+            "La instalación es gratuita en ambos planes.",
+          ].join("\n"),
+        };
+      }
+    }
     const namedPlan = planMentioned(words);
     if (
       !loadImage &&

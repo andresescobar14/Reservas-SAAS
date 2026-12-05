@@ -526,6 +526,19 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   const vision = request.at(-1).body;
   assert.equal(vision.generationConfig.thinkingConfig.thinkingLevel, "medium");
   assert.deepEqual(vision.contents.at(-1).parts.at(-1), { inlineData: image });
+
+  const previousRequests = request.length;
+  const sum = await turn("direct-sum", "55092 + 6?");
+  assert.equal(sum, "El resultado es *55.098*.");
+  const greeting = await turn("casual-greeting", "Cómo estás?");
+  assert.equal(greeting, "¡Bien, gracias por preguntar! ¿Y tú?");
+  const services = await turn("services", "Qué servicios venden?");
+  assert.match(services, /^Ofrecemos un sistema de reservas en línea/);
+  assert.match(services, /Plan Esencial\* \(\$599 MXN\/mes\)/);
+  assert.match(services, /Plan Pro con Agente de IA\* \(\$899 MXN\/mes\)/);
+  assert.match(services, /La instalación es gratuita en ambos planes/);
+  assert.doesNotMatch(services, /gracias por preguntar|Datos de pago/);
+  assert.equal(request.length, previousRequests);
 });
 
 test("soporte y comprobantes derivan solo cuando la solicitud es explícita", async () => {
@@ -576,8 +589,8 @@ test("las preguntas después del cobro responden el turno y no vuelven a enviar 
       assert.deepEqual(body.generationConfig.responseJsonSchema.properties.action.enum, ["reply"]);
       if (invalidAction)
         return providerReply("", { action: "send_details", method: "pago_movil_ve" });
-      assert.equal(body.contents.at(-1).parts.at(-1).text, "Cuánto es 2+2");
-      return providerReply("2+2 = 4.");
+      assert.equal(body.contents.at(-1).parts.at(-1).text, "¿Qué incluye el plan?");
+      return providerReply("Incluye agenda y recordatorios.");
     },
     {},
   );
@@ -586,10 +599,12 @@ test("las preguntas después del cobro responden el turno y no vuelven a enviar 
     "El *Plan Esencial* se cobra por mes. Cada pago cubre un mes de servicio.",
   );
   assert.match((await answer({ text: "¿Cuánto duran los planes?" })).text, /Cada pago cubre un mes/);
+  assert.equal((await answer({ text: "Cuánto es 2+2", recent, knowledge })).text, "El resultado es *4*.");
   assert.equal(requests, 0);
-  assert.equal((await answer({ text: "Cuánto es 2+2", recent, knowledge })).text, "2+2 = 4.");
+  const text = "¿Qué incluye el plan?";
+  assert.equal((await answer({ text, recent, knowledge })).text, "Incluye agenda y recordatorios.");
   invalidAction = true;
-  const result = await answer({ text: "Cuánto es 2+2", recent, knowledge });
+  const result = await answer({ text, recent, knowledge });
   assert.match(result.text, /no tengo ese dato confirmado/);
   assert.doesNotMatch(result.text, /Destino de prueba|Datos de pago|\$599/);
 });
