@@ -10,6 +10,7 @@ const {
 
 const activeHandoff =
   "human_mode and coalesce(reason,'') not in ('provider_unavailable','knowledge_unavailable','needs_review')";
+const knowledgePriority = [...paymentDetailKeys, "horario_atencion", "tarifas_binance"];
 
 function readHistoryEntry(content, decrypt) {
   const plaintext = decrypt(content);
@@ -45,8 +46,7 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
          where h.company_id=$1 and h.phone_id=$2 and h.conversation_id=$3
            and h.role='user' and (h.created_at,h.id)<(target.created_at,target.id)
          order by h.received_at desc,h.created_at desc,h.id desc limit 10
-       )
-       select role,content,legacy from (
+       ), history as (
          select 'user' as role,u.content,u.received_at as message_at,u.created_at,u.id,false as legacy from recent_users u
          union all
          select 'model',coalesce(h.content,m.body_encrypted),m.sent_at,m.created_at,m.id,h.id is null
@@ -57,7 +57,10 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
            and h.phone_id=$2 and h.conversation_id=m.conversation_id
            and h.message_id=m.meta_message_id and h.role='model'
          where m.delivery in ('accepted','delivered','read')
-       ) history order by message_at,created_at,id`,
+       ), latest as (
+         select * from history order by message_at desc,created_at desc,id desc limit 10
+       )
+       select role,content,legacy from latest order by message_at,created_at,id`,
       [job.company_id, job.phone_id, job.conversation_id, job.id],
     );
   }
@@ -153,7 +156,7 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
           .query(
             `select section_key,title,content from whatsapp_cloud.saas_knowledge_base
            where is_active order by (section_key=any($1::text[])) desc, section_key limit 24`,
-            [paymentDetailKeys],
+            [knowledgePriority],
           )
           .catch((error) => {
             logger.error("[assistant:knowledge] No se pudo leer la base comercial.", {
@@ -169,9 +172,7 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
           const entry = legacy
             ? { text: JSON.parse(decrypt(content)) }
             : readHistoryEntry(content, decrypt);
-          return typeof entry.text === "string"
-            ? [{ role, text: entry.text, payment: entry.payment }]
-            : [];
+          return typeof entry.text === "string" ? [{ role, text: entry.text }] : [];
         } catch {
           return [];
         }
