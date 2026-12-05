@@ -8,3 +8,6 @@
 !chat.js
 !quiet-hours.js
 !public-booking.js
+!src/
+!src/services/
+!src/services/reservation-assistant.mts

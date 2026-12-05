@@ -6,6 +6,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit
 COPY --chown=node:node server.js native-automation.js chat.js quiet-hours.js public-booking.js commercial-plans.json ./
 COPY --chown=node:node reservation-assistant.js ./
+COPY --chown=node:node src/services/reservation-assistant.mts ./src/services/
 USER node
 EXPOSE 3001
 CMD ["node", "--use-system-ca", "server.js"]

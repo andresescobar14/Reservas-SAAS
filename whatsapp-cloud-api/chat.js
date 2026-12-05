@@ -46,10 +46,11 @@ function extractChatEvents(body) {
           messageId: m.id,
           sentAt: new Date(stamp * 1000).toISOString(),
           kind: supported ? "text" : "unsupported",
+          ...(attachment?.mediaId ? { mediaId: attachment.mediaId } : {}),
           autoReply: Boolean(attachment) || (m.type === "text" && typeof m.text?.body === "string"),
           body: supported
             ? text.slice(0, 4096)
-            : attachment ||
+            : attachment?.body ||
               `[Mensaje de tipo ${String(m.type || "desconocido")
                 .replace(/[^a-z_]/g, "")
                 .slice(0, 32)}: vista previa no disponible]`,

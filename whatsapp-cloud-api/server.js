@@ -14,6 +14,7 @@ const {
   createAssistantStore,
   createAssistantAnswer,
   sendTypingIndicator,
+  loadAssistantImage,
   startAssistantWorker,
 } = require("./reservation-assistant");
 const { createPublicBooking, installPublicBookingRoutes } = require("./public-booking");
@@ -2680,6 +2681,8 @@ async function startServer() {
         answer: createAssistantAnswer(config.assistant),
         typing: (job, recipient) =>
           sendTypingIndicator({ config, http: axios, decryptToken, job, recipient }),
+        loadImage: (job, recipient, mediaId) =>
+          loadAssistantImage({ config, http: axios, decryptToken, job, recipient, mediaId }),
         send: (reserved, text) =>
           sendChatReply({
             db,
