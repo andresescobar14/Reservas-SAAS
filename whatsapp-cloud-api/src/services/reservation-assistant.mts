@@ -68,6 +68,7 @@ const rules = [
   "Contesta únicamente la última parte de texto del último turno del cliente. Usa las partes anteriores como contexto si el mensaje actual hace referencia a ellas; no respondas preguntas o saludos de turnos anteriores.",
   "Si el cliente pregunta qué incluye el plan, cuánto dura, a qué hora atendemos o hace una operación aritmética, usa reply. La conversación de cobro anterior solo sirve para entender a qué plan se refiere.",
   "Para un saludo casual o una operación aritmética, responde de forma natural y directa. Solo menciona los servicios, los planes, los precios o las vías de pago si guardan relación con el mensaje actual.",
+  "Si el cliente responde cómo está después de un saludo, reconoce su respuesta brevemente y deja que indique en qué necesita ayuda.",
   "Etapa 1: ante intención de contratar o pagar sin plan ni vía elegidos, usa start_payment. Devuelve los campos plan y method solo si se eligieron explícitamente en este turno o quedaron claros en el historial. El servicio pregunta solo lo que falta.",
   "Etapa 2: si el usuario elige una vía, pide la cuenta o pide los datos de una vía que ya mencionó, usa send_details con el método correspondiente. El servicio entrega la ficha exacta de Supabase y, si hay un plan confirmado, el importe y la solicitud de comprobante. Si falta el plan, lo pregunta.",
   "Etapa 3: si ya recibió datos y responde que quiere pagar, dice listo, afirma o confirma el plan, usa continue_payment. Conserva la vía acordada y devuelve el plan confirmado si se conoce. El servicio recuerda que los datos están arriba y solicita la captura. Solo se reenvían datos si el usuario lo pide explícitamente o cambia de método.",
@@ -239,9 +240,10 @@ function normalize(text: string) {
 }
 
 function integerSum(text: string) {
-  const match = /^(?:¿\s*)?(?:(?:cu[aá]nto (?:es|da)|calcula)\s+)?([+-]?\d{1,15})\s*\+\s*([+-]?\d{1,15})\s*\??$/i.exec(
-    text.trim(),
-  );
+  const match =
+    /^(?:¿\s*)?(?:(?:cu[aá]nto (?:es|da)|calcula)\s+)?([+-]?\d{1,15})\s*\+\s*([+-]?\d{1,15})\s*\??$/i.exec(
+      text.trim(),
+    );
   if (!match) return;
   const [, left, right] = match;
   const sum = BigInt(left) + BigInt(right);
@@ -525,6 +527,21 @@ function contentsFor(text: string, recent: HistoryMessage[], image?: Image) {
 
 class OutputLimitError extends Error {}
 
+function isProviderTimeout(error: unknown) {
+  return error instanceof Error && error.name === "TimeoutError";
+}
+
+function isTemporaryTransportError(error: unknown) {
+  if (isProviderTimeout(error)) return true;
+  const code = error instanceof TypeError && record(error.cause)?.code;
+  return (
+    code === "ECONNRESET" ||
+    code === "EAI_AGAIN" ||
+    code === "UND_ERR_SOCKET" ||
+    code === "UND_ERR_CONNECT_TIMEOUT"
+  );
+}
+
 function textFromResponse(payload: unknown) {
   const candidates = record(payload)?.candidates;
   const candidate = Array.isArray(candidates) ? record(candidates[0]) : undefined;
@@ -559,6 +576,45 @@ export function createAssistantAnswer(
   const getBcvRateContext = createBcvRateContext(requestBcv, logger);
   const hideKey = (value: string) =>
     config.apiKey ? value.replaceAll(config.apiKey, "[clave oculta]") : value;
+
+  async function requestProvider(body: string): Promise<string | undefined> {
+    const timeouts = [15_000, 7_000];
+    for (const [index, timeout] of timeouts.entries()) {
+      // Acota el reintento para dejar margen al envío dentro de la concesión de la cola.
+      const canRetry = index === 0;
+      let retryReason: string;
+      try {
+        const response = await request(
+          `https://generativelanguage.googleapis.com/v1beta/models/${config.model}:generateContent`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-goog-api-key": config.apiKey ?? "" },
+            redirect: "error",
+            signal: AbortSignal.timeout(timeout),
+            body,
+          },
+        );
+        if (response.ok) return textFromResponse(await response.json());
+
+        const responseBody = await response.text().catch((error: unknown) => inspect(error));
+        logger.error?.("[assistant:provider]", {
+          model: config.model,
+          status: response.status,
+          body: hideKey(responseBody),
+        });
+        if (!canRetry || ![408, 500, 502, 503, 504].includes(response.status)) return undefined;
+        retryReason = `http_${response.status}`;
+      } catch (error) {
+        if (!canRetry || !isTemporaryTransportError(error)) throw error;
+        retryReason = isProviderTimeout(error) ? "timeout" : "transport";
+      }
+      logger.warn?.("[assistant:provider] Reintento por fallo temporal.", {
+        model: config.model,
+        reason: retryReason,
+      });
+    }
+    return undefined;
+  }
 
   return async ({ text, knowledge = [], recent = [], loadImage }: Context): Promise<Result> => {
     const state = paymentState(recent, knowledge);
@@ -716,58 +772,43 @@ export function createAssistantAnswer(
     }
     try {
       const rate = await bcvContext;
-      const response = await request(
-        `https://generativelanguage.googleapis.com/v1beta/models/${config.model}:generateContent`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-goog-api-key": config.apiKey ?? "" },
-          redirect: "error",
-          signal: AbortSignal.timeout(15000),
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [
-                {
-                  text: [
-                    ...rules,
-                    "Ficha aprobada:",
-                    ...facts,
-                    "Referencia de cobro para Pago Móvil:",
-                    ...bcvQuoteLines(rate),
-                    ...(hasPaymentAction ? [`Estado del cobro: ${JSON.stringify(state)}`] : []),
-                  ].join("\n"),
-                },
-              ],
-            },
-            contents: contentsFor(text, recent, image),
-            generationConfig: {
-              temperature: 0.35,
-              maxOutputTokens: 1500,
-              thinkingConfig: { thinkingLevel: image ? "medium" : "low" },
-              responseMimeType: "application/json",
-              responseJsonSchema: {
-                type: "object",
-                required: ["action", "text", "plan", "method"],
-                properties: {
-                  action: { type: "string", enum: allowedActions },
-                  text: { type: "string" },
-                  plan: { type: "string", enum: ["none", ...Object.keys(plans)] },
-                  method: { type: "string", enum: ["none", ...paymentDetailKeys] },
-                },
+      const response = await requestProvider(
+        JSON.stringify({
+          systemInstruction: {
+            parts: [
+              {
+                text: [
+                  ...rules,
+                  "Ficha aprobada:",
+                  ...facts,
+                  "Referencia de cobro para Pago Móvil:",
+                  ...bcvQuoteLines(rate),
+                  ...(hasPaymentAction ? [`Estado del cobro: ${JSON.stringify(state)}`] : []),
+                ].join("\n"),
+              },
+            ],
+          },
+          contents: contentsFor(text, recent, image),
+          generationConfig: {
+            temperature: 0.35,
+            maxOutputTokens: 1500,
+            thinkingConfig: { thinkingLevel: image ? "medium" : "low" },
+            responseMimeType: "application/json",
+            responseJsonSchema: {
+              type: "object",
+              required: ["action", "text", "plan", "method"],
+              properties: {
+                action: { type: "string", enum: allowedActions },
+                text: { type: "string" },
+                plan: { type: "string", enum: ["none", ...Object.keys(plans)] },
+                method: { type: "string", enum: ["none", ...paymentDetailKeys] },
               },
             },
-          }),
-        },
+          },
+        }),
       );
-      if (!response.ok) {
-        const body = await response.text().catch((error: unknown) => hideKey(inspect(error)));
-        logger.error?.("[assistant:provider]", {
-          model: config.model,
-          status: response.status,
-          body: hideKey(body),
-        });
-        return { text: unavailable };
-      }
-      const decision = record(JSON.parse(textFromResponse(await response.json())));
+      if (response === undefined) return { text: unavailable };
+      const decision = record(JSON.parse(response));
       const action = decision?.action;
       if (!allowedActions.some((allowed) => allowed === action)) return { text: unknown };
       if (action === "quote_bcv") {
@@ -816,6 +857,7 @@ export function createAssistantAnswer(
       logger.error?.("[assistant:provider]", {
         model: config.model,
         ...(error instanceof OutputLimitError ? { reason: "output_limit" } : {}),
+        ...(isProviderTimeout(error) ? { reason: "timeout" } : {}),
         error: hideKey(inspect(error)),
       });
       return { text: unavailable };

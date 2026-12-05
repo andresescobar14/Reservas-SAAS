@@ -236,6 +236,61 @@ test("saludo directo, historial válido y diagnóstico del proveedor sin activar
   assert.equal(logs.at(-1).details.reason, "output_limit");
 });
 
+test("una respuesta al saludo se recupera después de un timeout sin cambiar el contexto ni activar cobro", async (t) => {
+  const timeout = t.mock.method(AbortSignal, "timeout", () => new AbortController().signal);
+  const warnings = [];
+  const requests = [];
+  const answer = createAssistantAnswer(
+    { model: defaultModel },
+    async (_url, { body }) => {
+      requests.push(body);
+      if (requests.length === 1) throw new DOMException("Tiempo agotado", "TimeoutError");
+      return providerReply("¡Me alegra! ¿En qué puedo ayudarte?");
+    },
+    { warn: (_label, details) => warnings.push(details) },
+  );
+  const result = await answer({
+    text: "Bien",
+    recent: [
+      { role: "user", text: "¿Cómo estás?" },
+      { role: "model", text: "¡Bien, gracias! ¿Y tú?" },
+    ],
+  });
+  assert.deepEqual(result, { text: "¡Me alegra! ¿En qué puedo ayudarte?" });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0], requests[1]);
+  const payload = JSON.parse(requests[1]);
+  assert.deepEqual(payload.contents.at(-1), { role: "user", parts: [{ text: "Bien" }] });
+  assert.deepEqual(payload.generationConfig.responseJsonSchema.properties.action.enum, ["reply"]);
+  assert.deepEqual(warnings.map(({ reason }) => reason), ["timeout"]);
+  assert.deepEqual(timeout.mock.calls.map(({ arguments: args }) => args), [[15_000], [7_000]]);
+});
+
+test("un 503 temporal se reintenta una sola vez y el timeout final conserva el aviso", async () => {
+  const failures = [];
+  const warnings = [];
+  let calls = 0;
+  const answer = createAssistantAnswer(
+    { model: defaultModel },
+    async () => {
+      calls++;
+      if (calls === 1) return new Response("No disponible", { status: 503 });
+      throw new DOMException("Tiempo agotado", "TimeoutError");
+    },
+    {
+      error: (_label, detail) => failures.push(detail),
+      warn: (_label, detail) => warnings.push(detail),
+    },
+  );
+  const result = await answer({ text: "Bien" });
+  assert.match(result.text, /no pude consultar/);
+  assert.equal(calls, 2);
+  assert.equal(failures[0].status, 503);
+  assert.equal(failures[0].body, "No disponible");
+  assert.equal(warnings[0].reason, "http_503");
+  assert.equal(failures[1].reason, "timeout");
+});
+
 test("webhook comercial: persistencia, precios vigentes, respuesta simulada y atención humana", async (t) => {
   const assistant = {
     companyId: A,
