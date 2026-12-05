@@ -456,7 +456,7 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.match(selected, /Ya tienes arriba.*Plan Pro con Agente de IA.*\$899 MXN/);
   assert.match(selected, /\$45 USD = 4\.505,63 Bs\./);
   assert.doesNotMatch(selected, /\$30 USD/);
-  assert.match(selected, /envía la captura del comprobante por este mismo chat/);
+  assert.match(selected, /envía la captura del comprobante por este mismo chat/i);
   assert.doesNotMatch(selected, /vía prefieres|Destino privado/);
   const repeated = await turn("continue-payment", "Quiero pagar");
   assert.match(repeated, /Ya tienes arriba.*\$899 MXN/);
@@ -550,6 +550,48 @@ test("soporte y comprobantes derivan solo cuando la solicitud es explícita", as
     "Necesito una cotización personalizada",
   ])
     assert.equal((await answer({ text: prompt })).reason, "requested", prompt);
+});
+
+test("las preguntas después del cobro responden el turno y no vuelven a enviar la ficha", async () => {
+  const recent = [
+    { role: "user", text: "Quiero pagar el Esencial por Pago Móvil" },
+    {
+      role: "model",
+      text: "Datos de pago de Reservas - Codesc\nDestino de prueba",
+      payment: { plan: "esencial", method: "pago_movil_ve", delivered: true },
+    },
+  ];
+  const knowledge = [{ section_key: "pago_movil_ve", content: "Destino de prueba" }];
+  let invalidAction = false;
+  let requests = 0;
+  const answer = createAssistantAnswer(
+    { model: defaultModel },
+    async (_url, request) => {
+      requests++;
+      const body = JSON.parse(request.body);
+      const prompt = body.systemInstruction.parts[0].text;
+      assert.doesNotMatch(JSON.stringify(body), /Destino de prueba/);
+      assert.doesNotMatch(prompt, /Estado del cobro/);
+      assert.match(prompt, /Cada pago cubre un mes de servicio/);
+      assert.deepEqual(body.generationConfig.responseJsonSchema.properties.action.enum, ["reply"]);
+      if (invalidAction)
+        return providerReply("", { action: "send_details", method: "pago_movil_ve" });
+      assert.equal(body.contents.at(-1).parts.at(-1).text, "Cuánto es 2+2");
+      return providerReply("2+2 = 4.");
+    },
+    {},
+  );
+  assert.equal(
+    (await answer({ text: "Cuanto dura ese plan ?", recent, knowledge })).text,
+    "El *Plan Esencial* se cobra por mes. Cada pago cubre un mes de servicio.",
+  );
+  assert.match((await answer({ text: "¿Cuánto duran los planes?" })).text, /Cada pago cubre un mes/);
+  assert.equal(requests, 0);
+  assert.equal((await answer({ text: "Cuánto es 2+2", recent, knowledge })).text, "2+2 = 4.");
+  invalidAction = true;
+  const result = await answer({ text: "Cuánto es 2+2", recent, knowledge });
+  assert.match(result.text, /no tengo ese dato confirmado/);
+  assert.doesNotMatch(result.text, /Destino de prueba|Datos de pago|\$599/);
 });
 
 test("la ficha conserva el texto de Supabase y El Esencial confirma el importe", async () => {

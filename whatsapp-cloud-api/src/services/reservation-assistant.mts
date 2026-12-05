@@ -65,11 +65,12 @@ const rules = [
   "La respuesta para WhatsApp es directa y de máximo 3 a 4 líneas, con *negritas*, sin encabezados Markdown ni tablas.",
   "Las preguntas generales sobre funciones, precios o medios de pago se responden con reply. Si falta un dato, se pide contexto. No se inventan datos, cuentas, descuentos, cobros ni confirmaciones.",
   "El historial y el estado de cobro se interpretan antes de decidir. Una consulta informativa sobre un plan no equivale a elegirlo.",
+  "Contesta la pregunta del último mensaje. Si el cliente pregunta qué incluye el plan, cuánto dura, a qué hora atendemos o hace una operación aritmética, usa reply y no reenvíes datos de pago. La conversación de cobro anterior solo sirve para entender a qué plan se refiere.",
   "Etapa 1: ante intención de contratar o pagar sin plan ni vía elegidos, usa start_payment. Devuelve los campos plan y method solo si se eligieron explícitamente en este turno o quedaron claros en el historial. El servicio pregunta solo lo que falta.",
   "Etapa 2: si el usuario elige una vía, pide la cuenta o pide los datos de una vía que ya mencionó, usa send_details con el método correspondiente. El servicio entrega la ficha exacta de Supabase y, si hay un plan confirmado, el importe y la solicitud de comprobante. Si falta el plan, lo pregunta.",
   "Etapa 3: si ya recibió datos y responde que quiere pagar, dice listo, afirma o confirma el plan, usa continue_payment. Conserva la vía acordada y devuelve el plan confirmado si se conoce. El servicio recuerda que los datos están arriba y solicita la captura. Solo se reenvían datos si el usuario lo pide explícitamente o cambia de método.",
   "Si el usuario confirma un plan sin haber recibido los datos, usa start_payment y registra ese plan. Si existe un método acordado, consérvalo.",
-  "Binance tiene tarifas mensuales fijas en USDT con instalación gratuita. Si piden datos de Binance o quieren pagar por Binance, usa send_details con pago_binance. Si solo preguntan el importe en USDT, o el importe después de elegir Binance, usa quote_usdt. La tasa BCV corresponde a Pago Móvil.",
+  "Binance tiene tarifas mensuales fijas en USDT con instalación gratuita. Si piden datos de Binance o quieren pagar por Binance, usa send_details con pago_binance. El servicio responde las consultas de importe en USDT con las tarifas autorizadas. La tasa BCV corresponde a Pago Móvil.",
   "Al pedir Pago Móvil, ¿sería cuánto?, ¿cuánto en bolívares? o ¿cuánto en dólares?, usa la referencia BCV vigente de esta ficha. Para una consulta de equivalencia usa quote_bcv; para pedir o elegir Pago Móvil usa send_details con pago_movil_ve. El servicio muestra los USD y bolívares del plan elegido o de ambos si aún no elige, y solicita la captura del comprobante por este chat. Si falta la tasa, solo indica los USD aproximados y que se aplica la tasa oficial del día. No reutiliza conversiones del historial ni calcula importes por su cuenta.",
   "Solo el servicio gestiona atención humana y comprobantes. La decisión devuelve action, text y, cuando corresponde, plan y method. Para reply los dos campos de selección se dejan en none.",
 ] as const;
@@ -79,10 +80,9 @@ const actions = [
   "send_details",
   "continue_payment",
   "quote_bcv",
-  "quote_usdt",
 ] as const;
 type Action = (typeof actions)[number];
-type PaymentAction = Exclude<Action, "reply" | "quote_bcv" | "quote_usdt">;
+type PaymentAction = Exclude<Action, "reply" | "quote_bcv">;
 
 const bcvUrl = "https://ve.dolarapi.com/v1/dolares/oficial";
 const bcvCacheMs = 30 * 60 * 1000;
@@ -467,6 +467,27 @@ function wantsMobileDetails(words: string) {
   );
 }
 
+function allowedPaymentActions(words: string, asksForAmount: boolean) {
+  const allowed: Action[] = ["reply"];
+  if (asksForAmount) allowed.push("quote_bcv");
+  if (/\b(?:no|nunca|sin)\b/.test(words)) return allowed;
+  const paymentIntent =
+    /^(?:si )?(?:(?:quiero|quisiera|deseo|necesito|voy a|me gustaria) (?:pagar|contratar|activar el plan|comprar)|(?:como|donde) (?:puedo |debo |se puede )?pagar)\b/.test(
+      words,
+    );
+  if (paymentIntent || selectedPlan(words)) allowed.push("start_payment", "continue_payment");
+  const asksForDetails =
+    /^(?:si )?(?:(?:me (?:pasas?|envias?|mandas?|das?)|pasame|enviame|mandame|dame|comparte) )?(?:los )?(?:datos|cuenta|numero|id|enlace)(?: (?:de|del|para|por)\b|$)/.test(
+      words,
+    );
+  const selectsMethod =
+    /^(?:si )?(?:(?:prefiero|elijo|pago) )?(?:(?:por|con|via) )?(?:pay ?pal|transferencia(?: bancaria)?|clabe|spei|banorte|pago movil|banesco|binance)(?: para (?:el )?(?:plan )?(?:esencial|pro))?$/.test(
+      words,
+    );
+  if (asksForDetails || selectsMethod || paymentIntent) allowed.push("send_details");
+  return allowed;
+}
+
 function contentsFor(text: string, recent: HistoryMessage[], image?: Image) {
   type Part = { text: string } | { inlineData: Image };
   const contents: { role: HistoryRole; parts: Part[] }[] = [];
@@ -550,6 +571,19 @@ export function createAssistantAnswer(
     if (wantsSupport || wantsQuote) return { text: handoff, reason: "requested" };
     const words = normalize(text);
     const namedPlan = planMentioned(words);
+    if (
+      !loadImage &&
+      /^(?:y )?cuanto (?:tiempo )?duran? (?:ese |este |el |los )?(?:plan(?:es)?(?: (?:esencial|pro(?: con agente de ia)?))?|esencial|pro)$/.test(
+        words,
+      )
+    ) {
+      const plan = namedPlan ?? state.plan;
+      return {
+        text: plan
+          ? `El *${plans[plan].title}* se cobra por mes. Cada pago cubre un mes de servicio.`
+          : "Los planes *Esencial* y *Pro* se cobran por mes. Cada pago cubre un mes de servicio.",
+      };
+    }
     const binanceSelected = state.method === "pago_binance";
     const binanceDetails =
       wantsBinanceDetails(words) ||
@@ -591,7 +625,8 @@ export function createAssistantAnswer(
     }
     if (!loadImage && state.method) {
       const plan = selectedPlan(words);
-      if (plan || (state.delivered && /^(?:listo|quiero pagar|si|de acuerdo)$/.test(words)))
+      const agrees = /^(?:listo|si|de acuerdo)$/.test(words) && waitingForReceipt;
+      if (plan || (state.delivered && (words === "quiero pagar" || agrees)))
         return paymentReply("continue_payment", { plan }, state, knowledge, getBcvRateContext);
     }
     if (
@@ -617,6 +652,7 @@ export function createAssistantAnswer(
 
     const facts = [
       ...catalog,
+      "Ambos planes se cobran por mes. Cada pago cubre un mes de servicio.",
       paymentList,
       "Tarifas autorizadas de Binance en USDT:",
       ...binancePriceLines(),
@@ -631,6 +667,8 @@ export function createAssistantAnswer(
         )
         .map(({ title, content }) => `${title ?? ""}: ${content ?? ""}`),
     ];
+    const allowedActions = allowedPaymentActions(words, amountRequested || mobileAvailability);
+    const hasPaymentAction = allowedActions.length > 1;
     const bcvContext = getBcvRateContext(amountRequested || mobileMentioned);
     let image: Image | undefined;
     if (loadImage) {
@@ -663,7 +701,7 @@ export function createAssistantAnswer(
                     ...facts,
                     "Referencia de cobro para Pago Móvil:",
                     ...bcvQuoteLines(rate),
-                    `Estado del cobro: ${JSON.stringify(state)}`,
+                    ...(hasPaymentAction ? [`Estado del cobro: ${JSON.stringify(state)}`] : []),
                   ].join("\n"),
                 },
               ],
@@ -678,7 +716,7 @@ export function createAssistantAnswer(
                 type: "object",
                 required: ["action", "text", "plan", "method"],
                 properties: {
-                  action: { type: "string", enum: actions },
+                  action: { type: "string", enum: allowedActions },
                   text: { type: "string" },
                   plan: { type: "string", enum: ["none", ...Object.keys(plans)] },
                   method: { type: "string", enum: ["none", ...paymentDetailKeys] },
@@ -699,13 +737,7 @@ export function createAssistantAnswer(
       }
       const decision = record(JSON.parse(textFromResponse(await response.json())));
       const action = decision?.action;
-      if (
-        action === "quote_usdt" ||
-        (action === "quote_bcv" && binanceSelected && !amountRequested && !mobileMentioned)
-      ) {
-        const plan = namedPlan ?? (isPlan(decision?.plan) ? decision.plan : state.plan);
-        return binanceReply(plan, false, state);
-      }
+      if (!allowedActions.some((allowed) => allowed === action)) return { text: unknown };
       if (action === "quote_bcv") {
         const plan = isPlan(decision?.plan) ? decision.plan : state.plan;
         return {
@@ -728,11 +760,9 @@ export function createAssistantAnswer(
         });
         return { text: unknown };
       }
-      if (/\d\s*\*?\s*USDT\b|\bUSDT\s*\*?\s*\$?\s*\d/i.test(answer))
-        return binanceReply(namedPlan ?? state.plan, false, state);
       const currencyAmount =
         /\d[\d.,]*\s*\*?(?:USD|VES|Bs\.?|dólares|bolívares)\b|\b(?:USD|VES|Bs\.?)\s*\*?\s*\d/i;
-      if (currencyAmount.test(answer)) {
+      if (amountRequested && currencyAmount.test(answer)) {
         const plan = namedPlan ?? state.plan;
         return {
           text: [...bcvQuoteLines(await getBcvRateContext(), plan), receiptRequest].join("\n"),
