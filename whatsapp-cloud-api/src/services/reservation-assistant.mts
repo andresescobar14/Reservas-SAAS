@@ -2,8 +2,8 @@ import { inspect } from "node:util";
 import commercialPlans from "../../commercial-plans.json" with { type: "json" };
 
 const plans = {
-  esencial: { title: "Plan Esencial", price: commercialPlans.PRO.priceMXN },
-  pro: { title: "Plan Pro con Agente de IA", price: commercialPlans.PREMIUM.priceMXN },
+  esencial: { title: "Plan Esencial", price: commercialPlans.PRO.priceMXN, usdt: 30 },
+  pro: { title: "Plan Pro con Agente de IA", price: commercialPlans.PREMIUM.priceMXN, usdt: 45 },
 } as const;
 const methods = {
   pago_movil_ve: "Pago Móvil (Venezuela, Banesco)",
@@ -32,6 +32,10 @@ type BcvRateContext = { quotes: Record<Plan, string>; note: string };
 
 export const paymentDetailKeys = Object.keys(methods);
 const heading = "Datos de pago de Reservas - Codesc";
+const binanceId = "516102184";
+const binanceDestination = `Binance ID: ${binanceId}`;
+const binanceTerms = /\b(?:binance|usdt)\b/;
+const otherPaymentTerms = /\b(?:pago movil|banesco|transferencias?|clabe|spei|banorte|pay ?pal)\b/;
 const bookingLink = "https://reservas-saas-ae.vercel.app/reservar/reservas-codesc";
 const handoff =
   "Gracias por escribir a Reservas - Codesc. Una persona del equipo continuará contigo por este chat.";
@@ -65,6 +69,7 @@ const rules = [
   "Etapa 2: si el usuario elige una vía, pide la cuenta o pide los datos de una vía que ya mencionó, usa send_details con el método correspondiente. El servicio entrega la ficha exacta de Supabase y, si hay un plan confirmado, el importe y la solicitud de comprobante. Si falta el plan, lo pregunta.",
   "Etapa 3: si ya recibió datos y responde que quiere pagar, dice listo, afirma o confirma el plan, usa continue_payment. Conserva la vía acordada y devuelve el plan confirmado si se conoce. El servicio recuerda que los datos están arriba y solicita la captura. Solo se reenvían datos si el usuario lo pide explícitamente o cambia de método.",
   "Si el usuario confirma un plan sin haber recibido los datos, usa start_payment y registra ese plan. Si existe un método acordado, consérvalo.",
+  "Binance tiene tarifas mensuales fijas en USDT con instalación gratuita. Si piden datos de Binance o quieren pagar por Binance, usa send_details con pago_binance. Si solo preguntan el importe en USDT, o el importe después de elegir Binance, usa quote_usdt. La tasa BCV corresponde a Pago Móvil.",
   "Al pedir Pago Móvil, ¿sería cuánto?, ¿cuánto en bolívares? o ¿cuánto en dólares?, usa la referencia BCV vigente de esta ficha. Para una consulta de equivalencia usa quote_bcv; para pedir o elegir Pago Móvil usa send_details con pago_movil_ve. El servicio muestra los USD y bolívares del plan elegido o de ambos si aún no elige, y solicita la captura del comprobante por este chat. Si falta la tasa, solo indica los USD aproximados y que se aplica la tasa oficial del día. No reutiliza conversiones del historial ni calcula importes por su cuenta.",
   "Solo el servicio gestiona atención humana y comprobantes. La decisión devuelve action, text y, cuando corresponde, plan y method. Para reply los dos campos de selección se dejan en none.",
 ] as const;
@@ -74,9 +79,10 @@ const actions = [
   "send_details",
   "continue_payment",
   "quote_bcv",
+  "quote_usdt",
 ] as const;
 type Action = (typeof actions)[number];
-type PaymentAction = Exclude<Action, "reply" | "quote_bcv">;
+type PaymentAction = Exclude<Action, "reply" | "quote_bcv" | "quote_usdt">;
 
 const bcvUrl = "https://ve.dolarapi.com/v1/dolares/oficial";
 const bcvCacheMs = 30 * 60 * 1000;
@@ -96,7 +102,7 @@ function configuredUsd(value: string | undefined, defaultValue: number) {
   return Number.isFinite(amount) && amount > 0 ? amount : defaultValue;
 }
 
-function createBcvRateContext(request: typeof fetch) {
+function createBcvRateContext(request: typeof fetch, logger: ProviderLogger) {
   const usd = {
     esencial: configuredUsd(process.env.PLAN_ESENCIAL_USD, 30),
     pro: configuredUsd(process.env.PLAN_PRO_USD, 45),
@@ -130,28 +136,26 @@ function createBcvRateContext(request: typeof fetch) {
         redirect: "error",
         signal: AbortSignal.timeout(2500),
       });
-      if (response.ok) {
-        const quote = record(await response.json());
-        const value = quote?.promedio;
-        if (
-          typeof value === "number" &&
-          Number.isFinite(value) &&
-          value > 0 &&
-          Number.isFinite(value * Math.max(usd.esencial, usd.pro))
-        ) {
-          const date =
-            typeof quote?.fechaActualizacion === "string"
-              ? Date.parse(quote.fechaActualizacion)
-              : NaN;
-          context = format({
-            value,
-            publishedAt: Number.isFinite(date) ? dateFormat.format(date) : undefined,
-          });
-          ttl = bcvCacheMs;
-        }
+      if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`.trim());
+      const quote = record(await response.json());
+      const value = quote?.promedio;
+      if (
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        value <= 0 ||
+        !Number.isFinite(value * Math.max(usd.esencial, usd.pro))
+      ) {
+        throw new Error("La fuente BCV devolvió un valor promedio inválido.");
       }
-    } catch {
-      // La referencia en dólares se puede usar durante una caída de la fuente.
+      const date =
+        typeof quote?.fechaActualizacion === "string" ? Date.parse(quote.fechaActualizacion) : NaN;
+      context = format({
+        value,
+        publishedAt: Number.isFinite(date) ? dateFormat.format(date) : undefined,
+      });
+      ttl = bcvCacheMs;
+    } catch (error) {
+      logger.error?.("[assistant:bcv]", error);
     }
     cache = { context, expiresAt: Date.now() + ttl };
     return context;
@@ -262,13 +266,36 @@ function paymentContent(knowledge: Knowledge[], method: Method) {
 function paymentState(recent: HistoryMessage[], knowledge: Knowledge[]): Payment {
   let state: Payment = {};
   for (const message of recent) {
-    if (message.role !== "model") continue;
+    if (message.role === "user") {
+      const words = normalize(message.text);
+      // Recupera la elección incluso si una versión anterior respondió con el mensaje de error.
+      if (wantsBinanceDetails(words)) {
+        state = {
+          plan: planMentioned(words) ?? state.plan,
+          method: "pago_binance",
+          delivered: state.method === "pago_binance" && state.delivered,
+        };
+      } else if (state.method === "pago_binance") {
+        const plan = selectedPlan(words);
+        if (plan) state = { ...state, plan };
+      }
+      continue;
+    }
     if (message.payment) {
       state = message.payment;
       continue;
     }
-    // Las respuestas anteriores a este cambio existen solo en la bandeja.
+    // Recupera también respuestas de versiones que no guardaban el estado estructurado.
     if (message.text.startsWith(heading)) {
+      const words = normalize(message.text);
+      if (` ${words} `.includes(` binance id ${binanceId} `)) {
+        state = {
+          plan: planMentioned(words) ?? state.plan,
+          method: "pago_binance",
+          delivered: true,
+        };
+        continue;
+      }
       const method = paymentDetailKeys.filter(isMethod).find((key) => {
         const content = paymentContent(knowledge, key);
         return (
@@ -290,6 +317,31 @@ function amountFor(plan: Plan) {
   return `El importe del *${plans[plan].title}* es *$${plans[plan].price} MXN*.`;
 }
 
+function binancePriceLines(plan?: Plan) {
+  const selected = plan ? [plan] : (["esencial", "pro"] as const);
+  return selected.map((key) => {
+    const { title, price, usdt } = plans[key];
+    return `*${title}*: $${price} MXN / $${usdt} USDT al mes.`;
+  });
+}
+
+function binanceReply(plan: Plan | undefined, includeDetails: boolean, state: Payment): Result {
+  const delivered = includeDetails || (state.method === "pago_binance" && !!state.delivered);
+  const next = plan ? receiptRequest : "¿Cuál plan deseas activar?";
+  return {
+    text: [
+      ...(includeDetails ? [heading, binanceDestination] : []),
+      ...binancePriceLines(plan),
+      `Instalación gratis. ${next}`,
+    ].join("\n"),
+    ...(includeDetails || state.method === "pago_binance"
+      ? {
+          payment: { plan: state.plan, method: "pago_binance" as const, delivered },
+        }
+      : {}),
+  };
+}
+
 async function paymentReply(
   action: PaymentAction,
   decision: Record<string, unknown>,
@@ -303,6 +355,10 @@ async function paymentReply(
     state.delivered && action !== "send_details"
       ? (state.method ?? selectedMethod)
       : (selectedMethod ?? state.method);
+  if (method === "pago_binance") {
+    const delivered = state.method === method && state.delivered;
+    return binanceReply(plan, action === "send_details" || !delivered, { ...state, plan, method });
+  }
   const content = method && paymentContent(knowledge, method);
   const delivered = Boolean(content && state.delivered && method === state.method);
   const payment: Payment = { plan, method, delivered };
@@ -346,6 +402,43 @@ function planMentioned(words: string): Plan | undefined {
   const esencial = /\b(?:esencial|599)\b/.test(words);
   const pro = /\b(?:pro|899)\b/.test(words);
   return esencial === pro ? undefined : esencial ? "esencial" : "pro";
+}
+
+function selectedPlan(words: string) {
+  if (/^(?:el )?(?:plan )?(?:esencial|pro(?: con agente de ia)?)$/.test(words))
+    return planMentioned(words);
+  return undefined;
+}
+
+function wantsBinanceDetails(words: string) {
+  if (
+    !binanceTerms.test(words) ||
+    otherPaymentTerms.test(words) ||
+    /\b(?:no|nunca|sin)\b/.test(words)
+  )
+    return false;
+  return (
+    /^(?:(?:por|con) )?binance(?: (?:para )?(?:el )?(?:plan )?(?:esencial|pro))?$/.test(words) ||
+    /\b(?:pagar(?:ia|e)?|pago)\b.*\b(?:por|con|via|mediante|en) (?:binance|usdt)\b/.test(words) ||
+    /\b(?:id|datos)\b/.test(words) ||
+    /\b(?:pasame|enviame|mandame|dame|comparte|me (?:pasas|pasa|envias|mandas|das|compartes|puedes pasar)) (?:el )?binance\b/.test(
+      words,
+    )
+  );
+}
+
+function asksForBinanceAmount(words: string, method?: Method) {
+  const priceQuestion =
+    /\b(?:cuantos?|precio|importe|monto|tarifa|cuesta|equivale|equivalente)\b/.test(words);
+  if (binanceTerms.test(words)) {
+    return priceQuestion || /^(?:y )?(?:en |con )?usdt$/.test(words);
+  }
+  return (
+    method === "pago_binance" &&
+    /^(?:y )?(?:cuantos?(?: (?:es|sale|cuesta|seria|tengo que pagar|debo pagar))?|seria cuanto|cual es (?:el )?(?:importe|monto|precio))$/.test(
+      words,
+    )
+  );
 }
 
 function asksForBcvAmount(words: string) {
@@ -430,7 +523,7 @@ export function createAssistantAnswer(
   logger: ProviderLogger = console,
   requestBcv: typeof fetch = fetch,
 ) {
-  const getBcvRateContext = createBcvRateContext(requestBcv);
+  const getBcvRateContext = createBcvRateContext(requestBcv, logger);
   const hideKey = (value: string) =>
     config.apiKey ? value.replaceAll(config.apiKey, "[clave oculta]") : value;
 
@@ -457,6 +550,23 @@ export function createAssistantAnswer(
     if (wantsSupport || wantsQuote) return { text: handoff, reason: "requested" };
     const words = normalize(text);
     const namedPlan = planMentioned(words);
+    const binanceSelected = state.method === "pago_binance";
+    const binanceDetails =
+      wantsBinanceDetails(words) ||
+      (binanceSelected &&
+        /^(?:si )?(?:(?:me pasa|pasame|enviame|mandame|dame|comparte) )?(?:los )?datos(?: de pago)?$/.test(
+          words,
+        ));
+    if (binanceDetails) {
+      return binanceReply(namedPlan ?? state.plan, true, {
+        ...state,
+        plan: namedPlan ?? state.plan,
+      });
+    }
+    const fixedQuote = asksForBinanceAmount(words, state.method);
+    if (fixedQuote) {
+      return binanceReply(namedPlan ?? state.plan, binanceSelected && !state.delivered, state);
+    }
     const mobileMentioned = /\b(?:pago movil|banesco)\b/.test(words);
     const mobileOnly =
       mobileMentioned &&
@@ -480,11 +590,7 @@ export function createAssistantAnswer(
       return { text: [...lines, receiptRequest].join("\n") };
     }
     if (!loadImage && state.method) {
-      const plan = /^(?:(?:el )?(?:plan )?)esencial$/.test(words)
-        ? "esencial"
-        : /^(?:(?:el )?(?:plan )?)pro(?: con agente de ia)?$/.test(words)
-          ? "pro"
-          : undefined;
+      const plan = selectedPlan(words);
       if (plan || (state.delivered && /^(?:listo|quiero pagar|si|de acuerdo)$/.test(words)))
         return paymentReply("continue_payment", { plan }, state, knowledge, getBcvRateContext);
     }
@@ -512,12 +618,17 @@ export function createAssistantAnswer(
     const facts = [
       ...catalog,
       paymentList,
+      "Tarifas autorizadas de Binance en USDT:",
+      ...binancePriceLines(),
       ...Object.entries(methods).map(([key, name]) => `${key}: ${name}`),
       "El enlace público muestra los horarios disponibles del negocio y permite reservar sin crear cuenta.",
       `Demostración de reservas públicas: ${bookingLink}`,
       "Si el cliente autoriza WhatsApp, la cita puede generar una confirmación y un recordatorio entre las 08:00 y las 20:00 de la zona del negocio.",
       ...knowledge
-        .filter(({ section_key }) => !paymentDetailKeys.includes(section_key))
+        .filter(
+          ({ section_key }) =>
+            !paymentDetailKeys.includes(section_key) && section_key !== "tarifas_binance",
+        )
         .map(({ title, content }) => `${title ?? ""}: ${content ?? ""}`),
     ];
     const bcvContext = getBcvRateContext(amountRequested || mobileMentioned);
@@ -588,6 +699,13 @@ export function createAssistantAnswer(
       }
       const decision = record(JSON.parse(textFromResponse(await response.json())));
       const action = decision?.action;
+      if (
+        action === "quote_usdt" ||
+        (action === "quote_bcv" && binanceSelected && !amountRequested && !mobileMentioned)
+      ) {
+        const plan = namedPlan ?? (isPlan(decision?.plan) ? decision.plan : state.plan);
+        return binanceReply(plan, false, state);
+      }
       if (action === "quote_bcv") {
         const plan = isPlan(decision?.plan) ? decision.plan : state.plan;
         return {
@@ -610,6 +728,8 @@ export function createAssistantAnswer(
         });
         return { text: unknown };
       }
+      if (/\d\s*\*?\s*USDT\b|\bUSDT\s*\*?\s*\$?\s*\d/i.test(answer))
+        return binanceReply(namedPlan ?? state.plan, false, state);
       const currencyAmount =
         /\d[\d.,]*\s*\*?(?:USD|VES|Bs\.?|dólares|bolívares)\b|\b(?:USD|VES|Bs\.?)\s*\*?\s*\d/i;
       if (currencyAmount.test(answer)) {

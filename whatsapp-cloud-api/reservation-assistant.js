@@ -22,7 +22,7 @@ function readHistoryEntry(content, decrypt) {
   return { text: plaintext };
 }
 
-function createAssistantStore({ pool, scope, encrypt, decrypt }) {
+function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console }) {
   const scoped = (companyId, phoneId) => companyId === scope.companyId && phoneId === scope.phoneId;
 
   async function setHandoff(client, companyId, phoneId, peerHash, reason) {
@@ -149,11 +149,19 @@ function createAssistantStore({ pool, scope, encrypt, decrypt }) {
     async context(job) {
       const { text, mediaId } = readHistoryEntry(job.content, decrypt);
       const [{ rows: knowledge }, { rows: history }] = await Promise.all([
-        pool.query(
-          `select section_key,title,content from whatsapp_cloud.saas_knowledge_base
+        pool
+          .query(
+            `select section_key,title,content from whatsapp_cloud.saas_knowledge_base
            where is_active order by (section_key=any($1::text[])) desc, section_key limit 24`,
-          [paymentDetailKeys],
-        ),
+            [paymentDetailKeys],
+          )
+          .catch((error) => {
+            logger.error("[assistant:knowledge] No se pudo leer la base comercial.", {
+              code: error?.code,
+              message: error instanceof Error ? error.message : String(error),
+            });
+            return { rows: [] };
+          }),
         readRecent(job),
       ]);
       const recent = history.flatMap(({ role, content, legacy }) => {
@@ -326,8 +334,12 @@ function startAssistantWorker(options) {
     let processed = false;
     try {
       processed = await runAssistantJob(options);
-    } catch {
-      options.logger.error("[assistant] No se completó el trabajo; se revisará desde la cola.");
+    } catch (error) {
+      options.logger.error("[assistant] No se completó el trabajo; se revisará desde la cola.", {
+        code: error?.code,
+        message: error instanceof Error ? error.message : String(error),
+        stack: error?.stack,
+      });
     }
     active = null;
     if (!stopped) {

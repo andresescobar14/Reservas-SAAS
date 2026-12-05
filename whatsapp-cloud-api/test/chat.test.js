@@ -42,7 +42,7 @@ async function fixture(t, assistant, onAssistantQueued) {
       "automation.sql",
       "native-automation.sql",
       "chat.sql",
-      ...(assistant ? ["reservation-assistant.sql", "assistant-payment-methods.sql"] : []),
+      ...(assistant ? ["reservation-assistant.sql", "assistant-payment-methods.sql", "assistant-binance-prices.sql"] : []),
     ])
       await sql.exec(
         fs
@@ -488,6 +488,22 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.ok(saved.rows.every(({ content, state }) => content.startsWith("v1.") && state === "sent"));
   assert.deepEqual(saved.rows.map(({ role }) => role).sort(), ["model", "user"]);
 
+  const { rows: [binanceRates] } = await f.query(
+    "select content from whatsapp_cloud.saas_knowledge_base where section_key='tarifas_binance' and is_active",
+  );
+  assert.match(binanceRates.content, /\$599 MXN \/ \$30 USDT/);
+  assert.match(binanceRates.content, /\$899 MXN \/ \$45 USDT/);
+  const beforeBinance = request.length;
+  const binance = await turn("binance-details", "Me pasas el binance");
+  assert.match(binance, /^Datos de pago de Reservas - Codesc\nBinance ID: 516102184\n/);
+  assert.match(binance, /\$899 MXN \/ \$45 USDT/);
+  for (const [id, question] of [["usdt-amount", "¿Cuánto es en usdt?"], ["binance-amount", "¿Cuánto es?"]]) {
+    const quoted = await turn(id, question);
+    assert.match(quoted, /\$899 MXN \/ \$45 USDT/);
+    assert.doesNotMatch(quoted, /BCV|\bBs\.|\$30 USDT|no pude consultar/);
+  }
+  assert.equal(request.length, beforeBinance);
+
   // Se incluyen los diez mensajes previos aunque sus timestamps de Meta coincidan.
   for (let i = 1; i <= 11; i++)
     assert.equal(await sendWebhook(text("bulk-" + i, "Contexto " + i)), 200);
@@ -558,6 +574,41 @@ test("la ficha conserva el texto de Supabase y El Esencial confirma el importe",
     assert.equal(result.reason, undefined);
   }
   assert.equal(requests, 0);
+});
+
+test("Binance contesta con tarifas fijas aunque fallen los proveedores y recupera una elección previa", async (t) => {
+  const request = t.mock.fn(async () => { throw new Error("Proveedor sin conexión"); });
+  const answer = createAssistantAnswer({ model: defaultModel }, request, console, request);
+  const quote = await answer({ text: "¿Cuánto es en USDT?" });
+  assert.match(quote.text, /\$599 MXN \/ \$30 USDT/);
+  assert.match(quote.text, /\$899 MXN \/ \$45 USDT/);
+  assert.match(quote.text, /Instalación gratis/);
+  assert.doesNotMatch(quote.text, /BCV|Binance ID/);
+
+  const recent = [
+    { role: "user", text: "Quiero pagar por Binance" },
+    { role: "model", text: "En este momento no pude consultar esa información. Intenta de nuevo en unos segundos y seguimos desde aquí." },
+    { role: "user", text: "El Esencial" },
+  ];
+  const continued = await answer({ text: "¿Cuánto es?", recent });
+  assert.equal(continued.payment.plan, "esencial");
+  assert.equal(continued.payment.method, "pago_binance");
+  assert.match(continued.text, /Binance ID: 516102184/);
+  assert.match(continued.text, /\$599 MXN \/ \$30 USDT/);
+  assert.match(continued.text, /captura del comprobante/);
+  assert.doesNotMatch(continued.text, /BCV|\$45 USDT|no pude consultar/);
+
+  const legacy = [
+    { role: "user", text: "Me pasas el binance" },
+    {
+      role: "model",
+      text: "Datos de pago de Reservas - Codesc\nBinance ID\n516102184\nEl importe del *Plan Esencial* es *$599 MXN*.",
+    },
+  ];
+  const legacyQuote = await answer({ text: "Cuánto es", recent: legacy });
+  assert.match(legacyQuote.text, /\$599 MXN \/ \$30 USDT/);
+  assert.doesNotMatch(legacyQuote.text, /BCV|\$45 USDT|Binance ID|no pude consultar/);
+  assert.equal(request.mock.callCount(), 0);
 });
 
 test("calcula ambos planes en BCV, reutiliza la tasa durante 30 minutos y la incluye en las instrucciones", async (t) => {
