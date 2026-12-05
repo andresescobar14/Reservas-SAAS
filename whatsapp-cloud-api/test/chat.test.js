@@ -209,7 +209,7 @@ test("saludo directo, historial válido y diagnóstico del proveedor sin activar
     },
     (body) => body,
   );
-  assert.match(result.text, /no pude consultar/);
+  assert.match(result.text, /¿Qué parte te interesa revisar\?/);
   assert.equal(result.reason, undefined);
   assert.deepEqual(logs, [
     {
@@ -232,7 +232,7 @@ test("saludo directo, historial válido y diagnóstico del proveedor sin activar
     async () => Response.json({ candidates: [{ finishReason: "MAX_TOKENS" }] }),
     logger,
   );
-  assert.match((await truncated({ text: "¿Cómo funciona?" })).text, /no pude consultar/);
+  assert.match((await truncated({ text: "¿Cómo funciona?" })).text, /pueden reservar en tu agenda web/);
   assert.equal(logs.at(-1).details.reason, "output_limit");
 });
 
@@ -266,7 +266,7 @@ test("una respuesta al saludo se recupera después de un timeout sin cambiar el 
   assert.deepEqual(timeout.mock.calls.map(({ arguments: args }) => args), [[15_000], [7_000]]);
 });
 
-test("un 503 temporal se reintenta una sola vez y el timeout final conserva el aviso", async () => {
+test("un 503 se reintenta una sola vez y un segundo fallo todavía responde al saludo", async () => {
   const failures = [];
   const warnings = [];
   let calls = 0;
@@ -283,12 +283,47 @@ test("un 503 temporal se reintenta una sola vez y el timeout final conserva el a
     },
   );
   const result = await answer({ text: "Bien" });
-  assert.match(result.text, /no pude consultar/);
+  assert.deepEqual(result, { text: "¡Me alegra saberlo! ¿En qué te puedo ayudar?" });
   assert.equal(calls, 2);
   assert.equal(failures[0].status, 503);
   assert.equal(failures[0].body, "No disponible");
   assert.equal(warnings[0].reason, "http_503");
   assert.equal(failures[1].reason, "timeout");
+});
+
+test("si el proveedor falla, el asistente usa el plan de la conversación y los datos aprobados", async () => {
+  let attempts = 0;
+  const answer = createAssistantAnswer(
+    { model: defaultModel },
+    async () => {
+      attempts++;
+      return new Response("Cuota agotada", { status: 429 });
+    },
+    { error() {} },
+  );
+  const recent = [
+    { role: "user", text: "Quiero el Esencial por Binance" },
+    { role: "model", text: "Revisa los datos de pago", payment: { plan: "esencial", method: "pago_binance", delivered: true } },
+    { role: "user", text: "Y del Plan Pro, ¿me cuentas más?" },
+  ];
+  const features = await answer({ text: "¿Qué contiene ese plan?", recent });
+  assert.match(features.text, /Plan Pro.*899 MXN/);
+  assert.match(features.text, /24 horas/);
+  assert.doesNotMatch(features.text, /Binance|599|Datos de pago/);
+  assert.equal(features.payment, undefined);
+
+  const content = "PayPal.me/destino-autorizado";
+  const account = await answer({
+    text: "¿Me pasas los datos de PayPal?",
+    knowledge: [{ section_key: "pago_paypal", content }],
+  });
+  assert.equal(account.text, `Datos de pago de Reservas - Codesc\n${content}`);
+  assert.equal(account.payment.method, "pago_paypal");
+  const missing = await answer({ text: "¿Me pasas los datos de PayPal?" });
+  assert.match(missing.text, /quieres que una persona/i);
+  assert.doesNotMatch(missing.text, /paypal\.me/i);
+  assert.equal(missing.reason, undefined);
+  assert.equal(attempts, 3);
 });
 
 test("webhook comercial: persistencia, precios vigentes, respuesta simulada y atención humana", async (t) => {
@@ -869,7 +904,7 @@ test("descarta instrucciones internas y registra el error completo de transporte
     async () => { throw new Error("transporte", { cause: new Error("conexión") }); },
     { error: (_label, details) => errors.push(details.error) },
   );
-  assert.match((await failed(context)).text, /no pude consultar/);
+  assert.match((await failed(context)).text, /¿Qué parte te interesa revisar\?/);
   assert.match(errors[0], /Error: transporte/);
   assert.match(errors[0], /Error: conexión/);
 });
