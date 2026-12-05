@@ -2,6 +2,8 @@
 
 Base local de un SaaS B2B para gestionar reservas y clientes, construida según `planificacion.md`.
 
+Contexto del objetivo, la arquitectura y los pendientes: [Continuar el desarrollo de Reservas SaaS](docs/contexto-proyecto.md). El servicio de WhatsApp y su configuración se documentan en [el README del backend](whatsapp-cloud-api/README.md).
+
 ## WhatsApp y automatización propia
 
 La integración vigente utiliza un número registrado directamente en WhatsApp Cloud API y un worker persistente de Railway. PostgreSQL programa confirmación al reservar y un recordatorio previo, con consentimiento, cuota e idempotencia por empresa. El dashboard permite gestionar la conexión, revisar las dos plantillas, activar/pausar los envíos y consultar su cola. Cal.com puede enviar sus webhooks firmados directamente al servidor; Make está desactivado por defecto. Guía de instalación, pruebas y límites actuales: [WhatsApp sin Make](docs/whatsapp-sin-make.md).

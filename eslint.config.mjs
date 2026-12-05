@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Las copias de otros worktrees tienen su propia configuración y artefactos.
+    ".claude/worktrees/**",
     "whatsapp-engine/**",
     "whatsapp-cloud-api/**",
   ]),
