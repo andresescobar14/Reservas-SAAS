@@ -163,13 +163,24 @@ test("el asistente permanece desactivado mientras falte la configuración comple
     readAssistantConfig({ ...env, GEMINI_API_KEY: "test" }).model,
     defaultModel,
   );
-  assert.equal(
+  const parsed = readAssistantConfig({
+    ...env,
+    GEMINI_API_KEY: "test",
+    GEMINI_MODEL: " models/gemini-3.5-flash-lite ",
+  });
+  assert.equal(parsed.model, "gemini-3.5-flash-lite");
+  assert.deepEqual(parsed.fallbackModels, ["gemini-3.8-flash"]);
+  assert.deepEqual(
+    readAssistantConfig({ ...env, GEMINI_API_KEY: "test" }).fallbackModels,
+    ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+  );
+  assert.deepEqual(
     readAssistantConfig({
       ...env,
       GEMINI_API_KEY: "test",
-      GEMINI_MODEL: " models/gemini-3.5-flash-lite ",
-    }).model,
-    "gemini-3.5-flash-lite",
+      GEMINI_FALLBACK_MODELS: "gemini-4-neon, gemini-3.8-flash",
+    }).fallbackModels,
+    ["gemini-4-neon", "gemini-3.8-flash"],
   );
 });
 
@@ -189,7 +200,7 @@ test("saludo directo, historial válido y diagnóstico del proveedor sin activar
         { role: "user", parts: [{ text: "¿Tienen agenda?" }, { text: "¿Qué incluye?" }] },
       ]);
       assert.deepEqual(body.generationConfig.responseJsonSchema.required, ["action", "text", "plan", "method"]);
-      assert.equal(body.generationConfig.temperature, 0.35);
+      assert.equal(body.generationConfig.temperature, 0.4);
       assert.equal(body.generationConfig.maxOutputTokens, 1500);
       assert.deepEqual(body.generationConfig.thinkingConfig, { thinkingLevel: "low" });
       return Response.json({ error: { message: "Cuota agotada para test-key." } }, { status: 429 });
@@ -209,7 +220,7 @@ test("saludo directo, historial válido y diagnóstico del proveedor sin activar
     },
     (body) => body,
   );
-  assert.match(result.text, /¿Qué parte te interesa revisar\?/);
+  assert.match(result.text, /inconveniente momentáneo/);
   assert.equal(result.reason, undefined);
   assert.deepEqual(logs, [
     {
@@ -904,9 +915,82 @@ test("descarta instrucciones internas y registra el error completo de transporte
     async () => { throw new Error("transporte", { cause: new Error("conexión") }); },
     { error: (_label, details) => errors.push(details.error) },
   );
-  assert.match((await failed(context)).text, /¿Qué parte te interesa revisar\?/);
+  assert.match((await failed(context)).text, /inconveniente momentáneo/);
   assert.match(errors[0], /Error: transporte/);
   assert.match(errors[0], /Error: conexión/);
+});
+
+test("cambia a modelos de respaldo ante 503/429, responde temas generales y destraba PayPal y rechazos", async () => {
+  const calledModels = [];
+  const warnings = [];
+  const answer = createAssistantAnswer(
+    {
+      model: defaultModel,
+      fallbackModels: ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+      apiKey: "test-key",
+    },
+    async (url, request) => {
+      const model = url.match(/models\/([^:]+):generateContent/)?.[1];
+      calledModels.push(model);
+      const body = JSON.parse(request.body);
+      if (model === defaultModel) return new Response("Alta demanda", { status: 503 });
+      assert.doesNotMatch(JSON.stringify(body.contents), /¿Qué parte te interesa revisar/);
+      if (body.contents.at(-1).parts.at(-1).text.includes("café")) {
+        return providerReply("Tres cafés de $45 pesos cuestan *$135 pesos* en total.");
+      }
+      assert.ok(body.generationConfig.responseJsonSchema.properties.action.enum.includes("send_details"));
+      return providerReply("", { action: "send_details", method: "pago_paypal" });
+    },
+    { error() {}, warn: (_label, detail) => warnings.push(detail) },
+  );
+
+  // 1) Pregunta general ajena al negocio con cifras en pesos: se recupera vía modelo de respaldo sin ser rechazada.
+  const general = await answer({
+    text: "Si compro 3 cafés de $45 pesos, ¿cuánto gasto?",
+    recent: [
+      { role: "user", text: "Q ?" },
+      {
+        role: "model",
+        text: "Puedo orientarte sobre la agenda, los planes, los pagos y los avisos por WhatsApp. ¿Qué parte te interesa revisar?",
+      },
+    ],
+  });
+  assert.equal(general.text, "Tres cafés de $45 pesos cuestan *$135 pesos* en total.");
+  assert.deepEqual(calledModels, [defaultModel, "gemini-3.8-flash"]);
+  assert.ok(warnings.some((entry) => entry.nextModel === "gemini-3.8-flash"));
+
+  // 2) "Pagaría por PayPal" desbloquea send_details y entrega la ficha oficial de Supabase.
+  const paypalContent = "PayPal: https://paypal.me/reservascodesc";
+  const paypalViaModel = await answer({
+    text: "Pagaría por PayPal",
+    knowledge: [{ section_key: "pago_paypal", content: paypalContent }],
+  });
+  assert.ok(paypalViaModel.text.startsWith(`Datos de pago de Reservas - Codesc\n${paypalContent}\n`));
+  assert.equal(paypalViaModel.payment.method, "pago_paypal");
+
+  // 3) Si todos los modelos fallan con 503, igual respeta "No me interesa", entrega PayPal y no entra en bucle.
+  const allDown = createAssistantAnswer(
+    { model: defaultModel, fallbackModels: ["gemini-3.8-flash"] },
+    async () => new Response("Alta demanda", { status: 503 }),
+    { error() {}, warn() {} },
+  );
+  const decline = await allDown({ text: "No me interesa la vdd mxucho" });
+  assert.match(decline.text, /Entendido, gracias por tu tiempo/);
+  assert.doesNotMatch(decline.text, /¿Qué parte te interesa revisar/);
+
+  const paypalOffline = await allDown({
+    text: "Pagaría por PayPal",
+    knowledge: [{ section_key: "pago_paypal", content: paypalContent }],
+  });
+  assert.ok(paypalOffline.text.startsWith(`Datos de pago de Reservas - Codesc\n${paypalContent}\n`));
+  assert.equal(paypalOffline.payment.method, "pago_paypal");
+
+  const firstFail = await allDown({ text: "Q ?" });
+  const secondFail = await allDown({
+    text: "Q ?",
+    recent: [{ role: "model", text: firstFail.text }],
+  });
+  assert.notEqual(firstFail.text, secondFail.text);
 });
 
 test("bandeja real: captura cifrada, deduplicación, permisos y aislamiento de números/empresas", async (t) => {
