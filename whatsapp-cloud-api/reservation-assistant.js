@@ -417,7 +417,7 @@ async function loadAssistantImage({ config, http, decryptToken, job, recipient, 
     url.username ||
     url.password ||
     !url.pathname.startsWith("/whatsapp_business/attachments/") ||
-    !["image/jpeg", "image/png"].includes(mimeType) ||
+    !["image/jpeg", "image/png", "image/webp"].includes(mimeType) ||
     (media.file_size != null && Number(media.file_size) > maxBytes)
   )
     throw new Error("Meta devolvió una imagen incompatible.");

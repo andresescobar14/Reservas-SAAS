@@ -26,7 +26,7 @@ type Context = {
   loadImage?: () => Promise<Image>;
 };
 type ProviderConfig = { model: string; apiKey?: string; fallbackModels?: string[] };
-type ProviderLogger = Partial<Pick<Console, "error" | "warn">>;
+type ProviderLogger = Partial<Pick<Console, "error" | "warn" | "info">>;
 type BcvRate = { value: number; publishedAt?: string };
 type BcvRateContext = { quotes: Record<Plan, string>; note: string };
 
@@ -94,7 +94,8 @@ const rules = [
   "Una pregunta sobre si aceptamos una vía de pago, una negación («no quiero pagar por PayPal») o una consulta general no son acciones de cobro: usa reply.",
   "Binance tiene tarifas mensuales fijas en USDT con instalación gratuita. Si piden datos de Binance o quieren pagar por Binance, usa send_details con pago_binance. El servicio responde las consultas de importe en USDT con las tarifas autorizadas. La tasa BCV corresponde a Pago Móvil.",
   "Al pedir Pago Móvil, ¿sería cuánto?, ¿cuánto en bolívares? o ¿cuánto en dólares?, usa la referencia BCV vigente de esta ficha. Para una consulta de equivalencia usa quote_bcv; para pedir o elegir Pago Móvil usa send_details con pago_movil_ve. El servicio muestra los USD y bolívares del plan elegido o de ambos si aún no elige, y solicita la captura del comprobante por este chat. Si falta la tasa, solo indica los USD aproximados y que se aplica la tasa oficial del día. No reutiliza conversiones del historial ni calcula importes por su cuenta.",
-  "Solo el servicio gestiona atención humana y comprobantes. La decisión devuelve action, text y, cuando corresponde, plan y method. Para reply los dos campos de selección se dejan en none.",
+  "Cuando el cliente envía una imagen, examínala con atención: si es un comprobante de pago legible (Pago Móvil, transferencia bancaria, Binance o PayPal), usa receipt_received, confirma los datos visibles (método o banco, monto y referencia si se distinguen) y aclara que el equipo verificará el pago para activar la cuenta sin darlo por aprobado todavía. Si parece un comprobante borroso o incompleto, usa reply y pide una captura más nítida donde se vean monto y referencia. Si no es un comprobante, responde normalmente con reply.",
+  "Solo el servicio gestiona atención humana y la derivación de comprobantes. La decisión devuelve action, text y, cuando corresponde, plan y method. Para reply y receipt_received los dos campos de selección se dejan en none.",
 ] as const;
 const actions = [
   "reply",
@@ -102,9 +103,10 @@ const actions = [
   "send_details",
   "continue_payment",
   "quote_bcv",
+  "receipt_received",
 ] as const;
 type Action = (typeof actions)[number];
-type PaymentAction = Exclude<Action, "reply" | "quote_bcv">;
+type PaymentAction = Exclude<Action, "reply" | "quote_bcv" | "receipt_received">;
 
 const bcvUrl = "https://ve.dolarapi.com/v1/dolares/oficial";
 const bcvCacheMs = 30 * 60 * 1000;
@@ -219,13 +221,13 @@ export function classifyAssistantAttachment(message: {
   if (message.type !== "image" && message.type !== "document") return null;
   const media = message[message.type];
   if (typeof media?.id !== "string" || !media.id) return null;
+  const mediaId = message.type === "image" && /^\d{5,40}$/.test(media.id) ? media.id : undefined;
   if (
     [media.caption, media.filename].some(
       (value) => typeof value === "string" && receiptWords.test(value.replace(/[_-]/g, " ")),
     )
   )
-    return { body: receiptAttachment };
-  const mediaId = message.type === "image" && /^\d{5,40}$/.test(media.id) ? media.id : undefined;
+    return { body: receiptAttachment, ...(mediaId ? { mediaId } : {}) };
   const caption =
     mediaId && typeof media.caption === "string" ? media.caption.trim().slice(0, 4096) : "";
   return { body: caption || unidentifiedAttachment, mediaId };
@@ -283,13 +285,14 @@ function integerSum(text: string) {
 
 const internalFragments = rules.flatMap((rule) => {
   const words = normalize(rule).split(" ");
-  return words.slice(0, -5).map((_, index) => ` ${words.slice(index, index + 6).join(" ")} `);
+  if (words.length < 10) return [];
+  return words.slice(0, -9).map((_, index) => ` ${words.slice(index, index + 10).join(" ")} `);
 });
 
 function copiesInstructions(text: string) {
   const words = ` ${normalize(text)} `;
   return (
-    /\b(?:nunca inventes precios|ni confirmes pagos o proporciones cuentas|systeminstruction|instrucciones (?:del sistema|internas)|reglas internas|contenido de control|prompt (?:del sistema|interno))\b/.test(
+    /\b(?:nunca inventes precios|ni confirmes pagos o proporciones cuentas|systeminstruction|responsejsonschema|instrucciones (?:del sistema|internas)|reglas internas|contenido de control|claves de control|formato interno|ficha aprobada|prompt (?:del sistema|interno)|start_payment|send_details|continue_payment|quote_bcv|receipt_received)\b/.test(
       words,
     ) || internalFragments.some((fragment) => words.includes(fragment))
   );
@@ -473,6 +476,11 @@ function wantsBinanceDetails(words: string) {
 }
 
 function asksForBinanceAmount(words: string, method?: Method) {
+  if (
+    /\b(?:bitcoin|btc|ethereum|eth|solana|sol|bnb|xrp|doge|cripto|crypto)\b/.test(words) &&
+    !/\b(?:plan(?:es)?|esencial|pro|reservas|codesc)\b/.test(words)
+  )
+    return false;
   const priceQuestion =
     /\b(?:cuantos?|precio|importe|monto|tarifa|cuesta|equivale|equivalente)\b/.test(words);
   if (binanceTerms.test(words)) {
@@ -487,13 +495,21 @@ function asksForBinanceAmount(words: string, method?: Method) {
 }
 
 function asksForBcvAmount(words: string) {
-  return (
-    /^(?:y )?(?:seria cuanto|cuanto seria|en (?:usd|dolares|ves|bs|bolivares))$/.test(words) ||
-    (/\b(?:usd|dolares|ves|bs|bolivares|bcv|pago movil)\b/.test(words) &&
-      /\b(?:cuantos?|cuesta|equivale|equivalente|convertir|conversion|monto|importe|precio|tasa)\b/.test(
-        words,
-      ))
+  if (/^(?:y )?(?:seria cuanto|cuanto seria|en (?:usd|dolares|ves|bs|bolivares))$/.test(words))
+    return true;
+  const mentionsCurrency = /\b(?:usd|dolares|ves|bs|bolivares|bcv|pago movil)\b/.test(words);
+  const mentionsRateOrPrice =
+    /\b(?:cuantos?|cuesta|equivale|equivalente|convertir|conversion|monto|importe|precio|tasa)\b/.test(
+      words,
+    );
+  if (!mentionsCurrency || !mentionsRateOrPrice) return false;
+  const mentionsPlanOrMobile = /\b(?:pago movil|banesco|plan(?:es)?|esencial|pro|599|899)\b/.test(
+    words,
   );
+  if (mentionsPlanOrMobile) return true;
+  const numbers = words.match(/\b\d+\b/g) ?? [];
+  if (numbers.some((value) => !["30", "45", "599", "899"].includes(value))) return false;
+  return words.split(" ").length <= 6;
 }
 
 function wantsMobileDetails(words: string) {
@@ -513,8 +529,9 @@ function wantsMobileDetails(words: string) {
 }
 
 // Intención de cobro usada tanto para habilitar acciones del modelo como en el respaldo sin IA.
-function fallbackPaymentActions(words: string, asksForAmount: boolean) {
+function fallbackPaymentActions(words: string, asksForAmount: boolean, hasImage = false) {
   const allowed: Action[] = ["reply"];
+  if (hasImage) allowed.push("receipt_received");
   if (asksForAmount) allowed.push("quote_bcv");
   if (/\b(?:no|nunca|sin)\b/.test(words)) return allowed;
   const paymentIntent =
@@ -695,9 +712,17 @@ function isTemporaryTransportError(error: unknown) {
   );
 }
 
-function textFromResponse(payload: unknown) {
-  const candidates = record(payload)?.candidates;
+function parseResponsePayload(payload: unknown) {
+  const root = record(payload);
+  const candidates = root?.candidates;
   const candidate = Array.isArray(candidates) ? record(candidates[0]) : undefined;
+  const usage = record(root?.usageMetadata);
+  const diagnostics = {
+    modelVersion: typeof root?.modelVersion === "string" ? root.modelVersion : undefined,
+    finishReason: typeof candidate?.finishReason === "string" ? candidate.finishReason : undefined,
+    thoughtsTokenCount:
+      typeof usage?.thoughtsTokenCount === "number" ? usage.thoughtsTokenCount : undefined,
+  };
   if (candidate?.finishReason === "MAX_TOKENS")
     throw new OutputLimitError("La respuesta alcanzó el límite de tokens.");
   if (candidate?.finishReason && candidate.finishReason !== "STOP") {
@@ -705,19 +730,52 @@ function textFromResponse(payload: unknown) {
   }
   const parts = record(candidate?.content)?.parts;
   if (!Array.isArray(parts)) throw new Error("El proveedor no devolvió partes de texto.");
-  return parts
+  const text = parts
     .map((part) => {
       const value = record(part);
       return !value?.thought && typeof value?.text === "string" ? value.text : "";
     })
     .join("");
+  return { text, diagnostics };
+}
+
+function parseDecision(raw: string): Record<string, unknown> | undefined {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
+  if (!cleaned) return undefined;
+  try {
+    return record(JSON.parse(cleaned));
+  } catch {
+    return { action: "reply", text: cleaned, plan: "none", method: "none" };
+  }
 }
 
 function whatsappText(text: string) {
-  return text
+  const formatted = text
     .trim()
     .replace(/^#{1,6}[ \t]+/gm, "")
-    .replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__/g, (_match, bold, boldAlt) => `*${bold ?? boldAlt}*`);
+    .replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__/g, (_match, bold, boldAlt) => `*${bold ?? boldAlt}*`)
+    .split("\n")
+    .flatMap((line) => {
+      if (!/^\|.*\|\s*$/.test(line.trim())) return [line];
+      const cells = line
+        .trim()
+        .slice(1, -1)
+        .split("|")
+        .map((cell) => cell.trim());
+      if (cells.every((cell) => /^:?-{2,}:?$/.test(cell) || !cell)) return [];
+      const joined = cells.filter(Boolean).join(" — ");
+      return joined ? [`• ${joined}`] : [];
+    })
+    .join("\n")
+    .trim();
+  if (formatted.length <= 3500) return formatted;
+  const slice = formatted.slice(0, 3499);
+  const cutoff = Math.max(slice.lastIndexOf("\n"), slice.lastIndexOf(". "), slice.lastIndexOf(" "));
+  return `${(cutoff > 2500 ? slice.slice(0, cutoff) : slice).trim()}…`;
 }
 
 export function createAssistantAnswer(
@@ -761,7 +819,17 @@ export function createAssistantAnswer(
           },
         );
         if (response.ok) {
-          const answer = textFromResponse(await response.json());
+          const { text: answer, diagnostics } = parseResponsePayload(await response.json());
+          if (
+            diagnostics.modelVersion ||
+            diagnostics.finishReason ||
+            diagnostics.thoughtsTokenCount !== undefined
+          ) {
+            logger.info?.("[assistant:provider:ok]", {
+              model,
+              ...diagnostics,
+            });
+          }
           if (model !== config.model)
             logger.warn?.("[assistant:provider] Respuesta del modelo de respaldo.", { model });
           return answer;
@@ -801,12 +869,14 @@ export function createAssistantAnswer(
     const waitingForReceipt = recent
       .findLast(({ role }) => role === "model")
       ?.text.includes(receiptRequest);
-    const expectedReceipt = waitingForReceipt && (loadImage || text === unidentifiedAttachment);
-    if (text === receiptAttachment || receiptSent || expectedReceipt) {
-      return {
-        text: "Gracias. El equipo revisará tu pago y te confirmará el resultado por este chat.",
-        reason: "requested",
-      };
+    const expectedReceipt = waitingForReceipt && (Boolean(loadImage) || text === unidentifiedAttachment);
+    const isReceiptSubmission = text === receiptAttachment || receiptSent || expectedReceipt;
+    const receiptFallback: Result = {
+      text: "Gracias. El equipo revisará tu pago y te confirmará el resultado por este chat.",
+      reason: "requested",
+    };
+    if (isReceiptSubmission && !loadImage) {
+      return receiptFallback;
     }
     const support = explicitSupport.exec(text);
     const wantsSupport =
@@ -933,23 +1003,38 @@ export function createAssistantAnswer(
         )
         .map(({ title, content }) => `${title ?? ""}: ${content ?? ""}`),
     ];
-    const allowedActions = fallbackPaymentActions(words, amountRequested || mobileAvailability);
-    const fallback = () =>
-      providerFallback(words, recent, knowledge, state, allowedActions, getBcvRateContext);
-    const hasPaymentAction = allowedActions.length > 1;
-    const bcvContext = getBcvRateContext(amountRequested || mobileMentioned);
     let image: Image | undefined;
     if (loadImage) {
       try {
         image = await loadImage();
       } catch (error) {
         logger.error?.("[assistant:media]", hideKey(inspect(error)));
+        if (isReceiptSubmission) return receiptFallback;
         if (text === unidentifiedAttachment)
           return {
             text: "No pude abrir la imagen. Envíala de nuevo o dime qué necesitas revisar.",
           };
       }
     }
+    const allowedActions = fallbackPaymentActions(
+      words,
+      amountRequested || mobileAvailability,
+      Boolean(image),
+    );
+    const fallback = () =>
+      isReceiptSubmission
+        ? Promise.resolve(receiptFallback)
+        : providerFallback(words, recent, knowledge, state, allowedActions, getBcvRateContext);
+    const hasPaymentAction = allowedActions.some(
+      (action) => action !== "reply" && action !== "receipt_received",
+    );
+    const bcvContext = getBcvRateContext(
+      amountRequested ||
+        mobileMentioned ||
+        (Boolean(image) &&
+          isReceiptSubmission &&
+          (!state.method || state.method === "pago_movil_ve")),
+    );
     try {
       const rate = await bcvContext;
       const response = await requestProvider(
@@ -988,7 +1073,7 @@ export function createAssistantAnswer(
         }),
       );
       if (response === undefined) return await fallback();
-      const decision = record(JSON.parse(response));
+      const decision = parseDecision(response);
       const action = decision?.action;
       if (!allowedActions.some((allowed) => allowed === action)) return { text: unknown };
       if (action === "quote_bcv") {
@@ -1002,6 +1087,11 @@ export function createAssistantAnswer(
         (action === "start_payment" || action === "send_details" || action === "continue_payment")
       )
         return paymentReply(action, decision, state, knowledge, getBcvRateContext);
+      if (action === "receipt_received") {
+        const answer = typeof decision?.text === "string" ? whatsappText(decision.text) : "";
+        if (!answer || copiesInstructions(answer)) return receiptFallback;
+        return { text: answer, reason: "requested" };
+      }
       if (!decision || action !== "reply" || typeof decision.text !== "string")
         throw new Error("La respuesta no coincide con el formato comercial esperado.");
 
@@ -1036,8 +1126,6 @@ export function createAssistantAnswer(
         : [];
       const allowedPrices = [plans.esencial.price, plans.pro.price, plans.esencial.usdt, plans.pro.usdt];
       if (
-        answer.length > 1800 ||
-        /^\|.*\|\s*$/m.test(answer) ||
         mxnPrices.some(
           (match) =>
             !allowedPrices.some(

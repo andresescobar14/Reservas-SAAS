@@ -842,27 +842,91 @@ test("si BCV falla, entrega la ficha de Supabase con dólares aproximados sin de
   assert.equal(rateRequests, 1);
 });
 
-test("una imagen genérica usa razonamiento medio y un comprobante esperado evita el proveedor", async () => {
+test("una imagen genérica usa razonamiento medio y un comprobante por imagen se analiza con visión", async () => {
   const payloads = [];
-  const answer = createAssistantAnswer({ model: defaultModel }, async (_url, request) => {
-    payloads.push(JSON.parse(request.body));
-    return providerReply("### Opciones\n**Agenda** desde el panel.");
-  });
+  let mode = "generic";
+  const answer = createAssistantAnswer(
+    { model: defaultModel },
+    async (_url, request) => {
+      payloads.push(JSON.parse(request.body));
+      if (mode === "receipt") {
+        return providerReply(
+          "Recibimos tu comprobante de *Pago Móvil* (Banesco) por *4.505,63 Bs.*, ref. *849201*. El equipo verificará el pago para activar tu cuenta.",
+          { action: "receipt_received" },
+        );
+      }
+      if (mode === "fail") throw new Error("Proveedor temporalmente caído");
+      return providerReply("### Opciones\n**Agenda** desde el panel.");
+    },
+    { error() {} },
+    async () => Response.json({ promedio: 100.125 }),
+  );
   const image = { mimeType: "image/png", data: "YQ==" };
   const context = { text: "[Imagen o documento adjunto]", loadImage: async () => image };
   const reply = await answer(context);
   assert.equal(reply.text, "Opciones\n*Agenda* desde el panel.");
+  assert.equal(reply.reason, undefined);
   assert.deepEqual(payloads[0].generationConfig.thinkingConfig, { thinkingLevel: "medium" });
+  assert.ok(payloads[0].generationConfig.responseJsonSchema.properties.action.enum.includes("receipt_received"));
   assert.deepEqual(payloads[0].contents[0].parts.at(-1), { inlineData: image });
-  const receipt = await answer({
-    ...context,
-    recent: [{
-      role: "model",
-      text: "Cuando hagas el pago, envía la captura del comprobante por este mismo chat para que el equipo la revise y pueda activar tu cuenta.",
-    }],
-  });
+
+  mode = "receipt";
+  const receiptRecent = [{
+    role: "model",
+    text: "Cuando hagas el pago, envía la captura del comprobante por este mismo chat para que el equipo la revise y pueda activar tu cuenta.",
+  }];
+  const receipt = await answer({ ...context, recent: receiptRecent });
   assert.equal(receipt.reason, "requested");
-  assert.equal(payloads.length, 1);
+  assert.match(receipt.text, /4\.505,63 Bs\./);
+  assert.match(receipt.text, /849201/);
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(payloads[1].generationConfig.thinkingConfig, { thinkingLevel: "medium" });
+
+  mode = "fail";
+  const safeFallback = await answer({ ...context, recent: receiptRecent });
+  assert.equal(safeFallback.reason, "requested");
+  assert.match(safeFallback.text, /equipo revisará tu pago/);
+});
+
+test("responde preguntas generales con tablas, texto plano, moneda o frases naturales sin errores", async () => {
+  const responses = [
+    providerReply("Soy el asistente virtual de Reservas - Codesc. Cuando hagas el pago, envía la captura del comprobante por este chat."),
+    providerReply("| País | Capital |\n|---|---|\n| México | Ciudad de México |\n| Venezuela | Caracas |"),
+    Response.json({
+      candidates: [{ content: { parts: [{ text: "La fotosíntesis convierte luz solar en energía química." }] } }],
+    }),
+    providerReply("100 dólares equivalen aproximadamente a 10.012,50 Bs. según la tasa."),
+    providerReply("El precio de Bitcoin en Binance varía en tiempo real según el mercado."),
+  ];
+  let calls = 0;
+  const errors = [];
+  const answer = createAssistantAnswer(
+    { model: defaultModel },
+    async () => responses[calls++],
+    { error: (_label, detail) => errors.push(detail) },
+    async () => Response.json({ promedio: 100.125 }),
+  );
+
+  const natural = await answer({ text: "¿Quién eres y dónde mando el pago?" });
+  assert.match(natural.text, /captura del comprobante por este chat/);
+
+  const table = await answer({ text: "Dame una tabla de capitales" });
+  assert.match(table.text, /• México — Ciudad de México/);
+  assert.doesNotMatch(table.text, /\|---\|/);
+
+  const plain = await answer({ text: "¿Qué es la fotosíntesis?" });
+  assert.match(plain.text, /fotosíntesis convierte luz solar/);
+
+  const bcvGeneral = await answer({ text: "¿Cuánto son 100 dólares en bolívares?" });
+  assert.match(bcvGeneral.text, /10\.012,50 Bs\./);
+  assert.doesNotMatch(bcvGeneral.text, /Plan Esencial|comprobante/);
+
+  const cryptoGeneral = await answer({ text: "¿Cuánto cuesta Bitcoin en Binance?" });
+  assert.match(cryptoGeneral.text, /Bitcoin en Binance/);
+  assert.doesNotMatch(cryptoGeneral.text, /Binance ID|516102184/);
+
+  assert.equal(calls, 5);
+  assert.equal(errors.length, 0);
 });
 
 test("descarga imágenes con el token de Meta sin seguir redirecciones", async () => {
