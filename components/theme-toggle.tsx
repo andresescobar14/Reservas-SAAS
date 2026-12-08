@@ -45,7 +45,7 @@ export function ThemeToggle({ className }: { className?: string }) {
       aria-label={next === "light" ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
       title={next === "light" ? "Modo claro" : "Modo oscuro"}
       className={cn(
-        "relative flex size-9 items-center justify-center overflow-hidden rounded-full border border-slate-200 bg-white text-slate-600 transition-colors hover:border-emerald-300 hover:text-primary",
+        "relative flex size-9 items-center justify-center overflow-hidden rounded-full border border-slate-200/90 bg-white/90 text-slate-600 shadow-xs backdrop-blur transition-all hover:border-emerald-400/70 hover:text-primary",
         className,
       )}
     >

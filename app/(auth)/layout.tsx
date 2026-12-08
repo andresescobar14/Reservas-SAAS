@@ -8,15 +8,15 @@ import { brand } from "@/lib/brand";
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="grid min-h-screen lg:grid-cols-2">
-      <aside className="relative hidden flex-col overflow-hidden border-r border-emerald-100 bg-emerald-50/60 p-12 text-slate-800 lg:flex xl:p-16">
+      <aside className="relative hidden flex-col overflow-hidden border-r border-slate-200/80 bg-emerald-50/50 p-12 text-slate-800 lg:flex xl:p-16">
         <StarField />
         <div
           aria-hidden="true"
-          className="aurora-blob -top-20 -left-24 h-80 w-80 bg-emerald-300/40"
+          className="aurora-blob -top-20 -left-24 h-80 w-80 bg-emerald-400/35"
         />
         <div
           aria-hidden="true"
-          className="aurora-blob right-0 bottom-10 h-72 w-72 bg-teal-200/50 [animation-delay:-8s]"
+          className="aurora-blob right-0 bottom-10 h-72 w-72 bg-sky-400/25 [animation-delay:-8s]"
         />
         <div className="relative z-10">
           <Brand />
@@ -83,7 +83,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
           </div>
         </div>
         <div className="animate-in fade-in slide-in-from-bottom-4 mx-auto my-auto w-full max-w-md py-16 duration-700">
-          <div className="rounded-2xl border border-slate-200 bg-white/70 p-7 shadow-[inset_0_0_24px_#10b9810d] backdrop-blur sm:p-9">
+          <div className="rim-card rounded-2xl p-7 backdrop-blur sm:p-9">
             {children}
           </div>
         </div>
