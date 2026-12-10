@@ -17,14 +17,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html
       lang="es"
-      className="light h-full antialiased"
+      className="light antialiased"
       style={{ colorScheme: "light" }}
       suppressHydrationWarning
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
-      <body className="min-h-full">
+      <body className="min-h-screen">
         {children}
         <Toaster position="bottom-right" richColors closeButton />
       </body>

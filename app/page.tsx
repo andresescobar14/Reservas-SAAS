@@ -1,7 +1,8 @@
 "use client";
 
+import { useCallback, useRef, useState } from "react";
 import Link from "next/link";
-import { MotionConfig, motion } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import {
   ArrowUpRight,
   Bot,
@@ -21,21 +22,25 @@ import {
   Zap,
 } from "lucide-react";
 import { Brand } from "@/components/brand";
+import { PageLoader } from "@/components/marketing/page-loader";
 import { ProductPreview } from "@/components/marketing/product-preview";
 import { WhatsAppShowcase } from "@/components/marketing/whatsapp-showcase";
+import { ImpactCalculator } from "@/components/marketing/impact-calculator";
 import {
-  ScrollProgress,
   CursorGlow,
+  MagneticWrap,
+  ScrollProgress,
+  ScrollReveal,
   ScrollTilt,
+  ScrollTimelineTrack,
   SpotlightCard,
-  StarField,
   fadeUp,
   revealViewport,
   stagger,
 } from "@/components/marketing/motion";
 import { SiteHeader } from "@/components/marketing/site-header";
 import { Button } from "@/components/ui/button";
-import { commercialPlans, pricing } from "@/lib/pricing";
+import { commercialPlans } from "@/lib/pricing";
 import { ownerBookingPath } from "@/lib/public-booking";
 
 const proofMetrics = [
@@ -138,6 +143,15 @@ const steps = [
   },
 ];
 
+type CurrencyView = "mxn" | "usd" | "usdt" | "bcv";
+
+const currencyTabs: { id: CurrencyView; label: string; hint: string }[] = [
+  { id: "mxn", label: "MXN", hint: "Transferencia CLABE (México)" },
+  { id: "usd", label: "USD", hint: "Referencia internacional · PayPal" },
+  { id: "usdt", label: "USDT", hint: "Tarifa fija por Binance" },
+  { id: "bcv", label: "Pago Móvil", hint: "Bolívares a tasa oficial BCV del día" },
+];
+
 const planMeta: Record<
   string,
   { usdRef: number; badge?: string; subtitle: string; featured?: boolean }
@@ -190,83 +204,106 @@ const questions = [
 ];
 
 export default function HomePage() {
+  const [heroReady, setHeroReady] = useState(false);
+  const [currency, setCurrency] = useState<CurrencyView>("mxn");
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const stepsRef = useRef<HTMLDivElement>(null);
+
+  const handleLoaderComplete = useCallback(() => {
+    setHeroReady(true);
+  }, []);
+
+  const activeCurrencyMeta = currencyTabs.find((tab) => tab.id === currency) ?? currencyTabs[0];
+
   return (
-    <MotionConfig reducedMotion="user">
-      <div className="premium-landing overflow-x-clip bg-slate-50 text-slate-900">
+    <MotionConfig reducedMotion="never">
+      <PageLoader durationMs={1000} onComplete={handleLoaderComplete} />
+
+      <div className="premium-landing relative overflow-x-clip bg-slate-50 text-slate-900">
         <a href="#contenido" className="landing-skip-link">
           Ir al contenido
         </a>
         <ScrollProgress />
         <SiteHeader />
+
         <main id="contenido">
           <section
             aria-labelledby="hero-title"
-            className="premium-hero relative px-5 pt-20 pb-20 text-center sm:px-8 lg:pt-28 lg:pb-28"
+            className="premium-hero relative px-5 pt-16 pb-20 text-center sm:px-8 lg:pt-24 lg:pb-28"
           >
-            <div aria-hidden="true" className="landing-constellation" />
-            <StarField />
+            <div aria-hidden="true" className="arch-guides" />
             <CursorGlow />
             <div
               aria-hidden="true"
-              className="aurora-blob top-6 left-[8%] h-80 w-80 bg-emerald-400/35"
+              className="aurora-blob top-6 left-[8%] h-80 w-80 bg-emerald-400/30"
             />
             <div
               aria-hidden="true"
-              className="aurora-blob top-48 right-[6%] h-96 w-96 bg-sky-400/25 [animation-delay:-6s]"
+              className="aurora-blob top-48 right-[6%] h-96 w-96 bg-teal-400/20 [animation-delay:-6s]"
             />
+
             <div className="relative mx-auto max-w-[1200px]">
-              <motion.div
+              <motion.p
                 initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.5 }}
-                className="landing-badge beam relative inline-flex items-center gap-2.5 rounded-full border border-emerald-200/90 bg-white px-4 py-2 text-xs font-medium text-emerald-800 sm:text-sm"
+                animate={heroReady ? { opacity: 1, y: 0 } : { opacity: 0, y: 12 }}
+                transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
+                className="mx-auto inline-flex items-center gap-3 font-mono text-[11px] font-medium tracking-[0.18em] text-emerald-700 uppercase sm:text-xs"
               >
-                <span className="pulse-dot size-2 rounded-full bg-emerald-500" aria-hidden="true" />
-                <span>Agenda web + WhatsApp Cloud API · Atención 24/7</span>
-              </motion.div>
+                <span className="h-px w-6 bg-emerald-500/70" aria-hidden="true" />
+                Agenda web · WhatsApp Cloud API · Atención 24/7
+                <span className="h-px w-6 bg-emerald-500/70" aria-hidden="true" />
+              </motion.p>
 
               <motion.h1
                 id="hero-title"
-                initial={{ opacity: 0, y: 20, filter: "blur(8px)" }}
-                animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                transition={{ duration: 0.6 }}
-                className="mx-auto mt-7 max-w-4xl text-[clamp(2.6rem,6vw,4.65rem)] leading-[1.08] font-medium tracking-[-0.04em] text-slate-900"
+                initial={{ opacity: 0, y: 24, filter: "blur(8px)" }}
+                animate={
+                  heroReady
+                    ? { opacity: 1, y: 0, filter: "blur(0px)" }
+                    : { opacity: 0, y: 24, filter: "blur(8px)" }
+                }
+                transition={{ duration: 0.7, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+                className="mx-auto mt-6 max-w-4xl text-[clamp(2.65rem,6.2vw,4.85rem)] leading-[1.05] font-medium tracking-[-0.04em] text-slate-900"
               >
                 Tu agenda en orden.
                 <br />
-                <span className="landing-accent-text">Tu tiempo de vuelta.</span>
+                <span className="editorial-italic text-emerald-700">Tu tiempo de vuelta.</span>
               </motion.h1>
 
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.6, delay: 0.14 }}
+                animate={heroReady ? { opacity: 1, y: 0 } : { opacity: 0, y: 20 }}
+                transition={{ duration: 0.65, delay: 0.18, ease: [0.22, 1, 0.36, 1] }}
               >
-                <p className="mx-auto mt-6 max-w-[650px] text-lg leading-8 text-slate-600 sm:text-xl sm:leading-9">
+                <p className="mx-auto mt-6 max-w-[640px] text-lg leading-8 text-slate-600 sm:text-xl sm:leading-9">
                   Recibe reservas desde tu propio enlace web, automatiza recordatorios por WhatsApp
                   y atiende a tus clientes las 24 horas con un Agente de IA.
                 </p>
 
                 <div className="mt-9 flex flex-col items-stretch justify-center gap-3.5 sm:flex-row sm:items-center">
-                  <Button
-                    asChild
-                    className="landing-cta h-13 gap-2 bg-emerald-600 px-7 text-base font-medium text-white shadow-lg shadow-emerald-500/25 hover:bg-emerald-700"
-                  >
-                    <Link href={ownerBookingPath}>
-                      <CalendarDays size={18} aria-hidden="true" />
-                      Reservar demostración
-                    </Link>
-                  </Button>
-                  <Button
-                    asChild
-                    variant="outline"
-                    className="landing-secondary h-13 gap-2 border-slate-300 bg-white/85 px-6 text-base font-medium text-slate-800 backdrop-blur"
-                  >
-                    <Link href="/demo">
-                      <Play size={16} className="text-emerald-600" aria-hidden="true" />
-                      Explorar demo interactiva
-                    </Link>
-                  </Button>
+                  <MagneticWrap className="w-full sm:w-auto">
+                    <Button
+                      asChild
+                      className="landing-cta h-13 w-full gap-2 bg-emerald-600 px-7 text-base font-medium text-white shadow-lg shadow-emerald-500/25 hover:bg-emerald-700 sm:w-auto"
+                    >
+                      <Link href={ownerBookingPath}>
+                        <CalendarDays size={18} aria-hidden="true" />
+                        Reservar demostración
+                      </Link>
+                    </Button>
+                  </MagneticWrap>
+                  <MagneticWrap className="w-full sm:w-auto" strength={0.14}>
+                    <Button
+                      asChild
+                      variant="outline"
+                      className="landing-secondary h-13 w-full gap-2 border-slate-300 bg-white/85 px-6 text-base font-medium text-slate-800 backdrop-blur sm:w-auto"
+                    >
+                      <Link href="/demo">
+                        <Play size={16} className="text-emerald-600" aria-hidden="true" />
+                        Explorar demo interactiva
+                      </Link>
+                    </Button>
+                  </MagneticWrap>
                 </div>
 
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-slate-600">
@@ -289,31 +326,13 @@ export default function HomePage() {
               </motion.div>
 
               <motion.div
-                initial={{ opacity: 0, y: 32 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.8, delay: 0.28 }}
-                className="mx-auto mt-14 max-w-[1120px] sm:mt-20"
+                initial={{ opacity: 0, y: 36 }}
+                animate={heroReady ? { opacity: 1, y: 0 } : { opacity: 0, y: 36 }}
+                transition={{ duration: 0.8, delay: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                className="mx-auto mt-14 max-w-[1120px] sm:mt-18"
               >
                 <ScrollTilt>
                   <div className="landing-preview-frame relative rounded-2xl p-2 shadow-2xl shadow-emerald-900/10 sm:p-3.5">
-                    <div className="chip-float float-soft absolute -top-5 -left-6 z-10 hidden items-center gap-2.5 rounded-2xl border px-4 py-2.5 text-left text-sm lg:flex">
-                      <span className="flex size-8 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-                        <CircleCheck size={18} aria-hidden="true" />
-                      </span>
-                      <span>
-                        <span className="block font-medium text-slate-900">Cita confirmada</span>
-                        <span className="block text-xs text-slate-500">Ana García · 09:00</span>
-                      </span>
-                    </div>
-                    <div className="chip-float float-soft absolute -right-6 bottom-20 z-10 hidden items-center gap-2.5 rounded-2xl border px-4 py-2.5 text-left text-sm lg:flex">
-                      <span className="flex size-8 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-                        <Bot size={18} aria-hidden="true" />
-                      </span>
-                      <span>
-                        <span className="block font-medium text-slate-900">Agente IA activo</span>
-                        <span className="block text-xs text-slate-500">Responde 24/7 por WhatsApp</span>
-                      </span>
-                    </div>
                     <ProductPreview />
                   </div>
                 </ScrollTilt>
@@ -332,7 +351,7 @@ export default function HomePage() {
                     variants={fadeUp}
                     className="rim-card rounded-2xl px-5 py-5 text-left transition-colors hover:border-emerald-300/70"
                   >
-                    <p className="landing-accent-text text-3xl font-semibold tracking-tight sm:text-4xl">
+                    <p className="font-mono text-3xl font-semibold tracking-tight tabular-nums text-emerald-700 sm:text-4xl">
                       {value}
                     </p>
                     <p className="mt-2 text-sm font-medium text-slate-900">{label}</p>
@@ -342,8 +361,8 @@ export default function HomePage() {
               </motion.div>
 
               <div className="mx-auto mt-14 max-w-4xl">
-                <p className="text-xs font-medium tracking-[0.16em] text-slate-500">
-                  DISEÑADO PARA NEGOCIOS DE SERVICIOS
+                <p className="font-mono text-[11px] font-medium tracking-[0.18em] text-slate-500 uppercase">
+                  Diseñado para negocios de servicios
                 </p>
                 <div className="marquee mt-5">
                   <ul className="marquee-track text-sm font-medium text-slate-600 sm:text-base">
@@ -368,27 +387,23 @@ export default function HomePage() {
           <section
             id="funcionalidades"
             aria-labelledby="features-title"
-            className="relative mx-auto max-w-[1200px] scroll-mt-10 px-5 py-24 sm:px-8 lg:py-32"
+            className="relative mx-auto max-w-[1200px] scroll-mt-14 px-5 py-24 sm:px-8 lg:py-32"
           >
             <div className="aurora-divider absolute inset-x-8 top-0" aria-hidden="true" />
-            <motion.div
-              variants={fadeUp}
-              initial="hidden"
-              whileInView="visible"
-              viewport={revealViewport}
-              className="mx-auto max-w-2xl text-center"
-            >
+            <ScrollReveal className="mx-auto max-w-2xl text-center">
               <p className="eyebrow">MENOS PESTAÑAS. MÁS CLARIDAD.</p>
-              <h2 id="features-title" className="landing-heading mt-4">
+              <h2 id="features-title" className="landing-heading mt-4 text-slate-900">
                 Todo lo esencial.
                 <br />
-                Justo donde lo necesitas.
+                <span className="editorial-italic text-emerald-700">
+                  Justo donde lo necesitas.
+                </span>
               </h2>
               <p className="mt-6 text-lg leading-8 text-slate-600">
                 Una plataforma rápida y profesional para controlar reservas, clientes y mensajería
                 desde tu celular o computadora.
               </p>
-            </motion.div>
+            </ScrollReveal>
             <motion.div
               variants={stagger}
               initial="hidden"
@@ -409,7 +424,7 @@ export default function HomePage() {
                   </h3>
                   <p className="mt-3 text-base leading-7 text-slate-600">{text}</p>
                   {micro}
-                  <p className="mt-auto pt-6 text-xs font-medium tracking-wide text-emerald-700">
+                  <p className="mt-auto pt-6 font-mono text-[11px] font-medium tracking-wide text-emerald-700">
                     {label}
                   </p>
                 </SpotlightCard>
@@ -417,47 +432,42 @@ export default function HomePage() {
             </motion.div>
           </section>
 
+          <ImpactCalculator />
+
           <section
             id="como-funciona"
             aria-labelledby="steps-title"
-            className="relative mx-auto max-w-[1200px] scroll-mt-10 px-5 py-24 sm:px-8 lg:py-32"
+            className="relative mx-auto max-w-[1200px] scroll-mt-14 px-5 py-24 sm:px-8 lg:py-32"
           >
             <div className="aurora-divider absolute inset-x-8 top-0" aria-hidden="true" />
-            <motion.div
-              variants={fadeUp}
-              initial="hidden"
-              whileInView="visible"
-              viewport={revealViewport}
-              className="mx-auto max-w-2xl text-center"
-            >
+            <ScrollReveal className="mx-auto max-w-2xl text-center">
               <p className="eyebrow">UN COMIENZO SENCILLO</p>
-              <h2 id="steps-title" className="landing-heading mt-4">
+              <h2 id="steps-title" className="landing-heading mt-4 text-slate-900">
                 Del primer clic
-                <br />a tu próxima cita.
+                <br />
+                <span className="editorial-italic text-emerald-700">a tu próxima cita.</span>
               </h2>
               <p className="mt-6 text-lg leading-8 text-slate-600">
                 Sin configuraciones complejas. Te acompañamos para dejar tu agenda y tu WhatsApp
                 funcionando desde el primer día.
               </p>
-            </motion.div>
+            </ScrollReveal>
             <motion.div
+              ref={stepsRef}
               variants={stagger}
               initial="hidden"
               whileInView="visible"
               viewport={revealViewport}
               className="relative mt-14 grid gap-6 md:grid-cols-3 lg:mt-16"
             >
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute top-14 right-[16%] left-[16%] hidden h-px bg-gradient-to-r from-emerald-400/20 via-emerald-400/60 to-emerald-400/20 md:block"
-              />
+              <ScrollTimelineTrack targetRef={stepsRef} />
               {steps.map(({ number, Icon, title, text }) => (
                 <SpotlightCard
                   key={number}
                   className="landing-feature group relative rounded-2xl border border-slate-200 bg-white p-8 shadow-sm transition-all hover:-translate-y-1 hover:shadow-md"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="flex size-12 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 text-base font-semibold text-emerald-700 transition-colors duration-300 group-hover:bg-primary group-hover:text-pure">
+                    <span className="flex size-12 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 font-mono text-sm font-semibold text-emerald-700 transition-colors duration-300 group-hover:bg-primary group-hover:text-pure">
                       {number}
                     </span>
                     <Icon
@@ -479,38 +489,77 @@ export default function HomePage() {
           <section
             id="precios"
             aria-labelledby="pricing-title"
-            className="relative scroll-mt-10 px-5 py-24 sm:px-8 lg:py-32"
+            className="relative scroll-mt-14 px-5 py-24 sm:px-8 lg:py-32"
           >
             <div className="aurora-divider absolute inset-x-8 top-0" aria-hidden="true" />
             <div className="mx-auto max-w-[1040px]">
-              <motion.div
-                variants={fadeUp}
-                initial="hidden"
-                whileInView="visible"
-                viewport={revealViewport}
-                className="mx-auto max-w-2xl text-center"
-              >
+              <ScrollReveal className="mx-auto max-w-2xl text-center">
                 <p className="eyebrow">PRECIOS TRANSPARENTES</p>
-                <h2 id="pricing-title" className="landing-heading mt-4">
+                <h2 id="pricing-title" className="landing-heading mt-4 text-slate-900">
                   Un pequeño cambio.
                   <br />
-                  <span className="landing-accent-text">Mucho más tiempo.</span>
+                  <span className="editorial-italic text-emerald-700">Mucho más tiempo.</span>
                 </h2>
                 <p className="mt-6 text-lg leading-8 text-slate-600">
                   Ambos planes incluyen instalación gratuita y pago mensual sin contratos forzosos.
                 </p>
-              </motion.div>
+
+                {/* Selector interactivo de moneda y medio de pago */}
+                <div className="mt-8 inline-flex flex-col items-center gap-2.5">
+                  <div
+                    role="tablist"
+                    aria-label="Moneda de visualización de precios"
+                    className="inline-flex flex-wrap items-center justify-center gap-1 rounded-full border border-slate-200/80 bg-white/90 p-1 shadow-xs backdrop-blur"
+                  >
+                    {currencyTabs.map((tab) => {
+                      const active = tab.id === currency;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setCurrency(tab.id)}
+                          className={`relative rounded-full px-4 py-1.5 text-xs font-medium transition-colors sm:text-sm ${
+                            active ? "text-emerald-800" : "text-slate-500 hover:text-slate-900"
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="currency-pill"
+                              transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                              className="absolute inset-0 rounded-full border border-emerald-200/80 bg-emerald-50"
+                            />
+                          )}
+                          <span className="relative">{tab.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="font-mono text-[11px] text-slate-500">{activeCurrencyMeta.hint}</p>
+                </div>
+              </ScrollReveal>
 
               <motion.div
                 variants={stagger}
                 initial="hidden"
                 whileInView="visible"
                 viewport={revealViewport}
-                className="mx-auto mt-14 grid max-w-xl gap-6 md:max-w-none md:grid-cols-2 lg:mt-16"
+                className="mx-auto mt-12 grid max-w-xl gap-6 md:max-w-none md:grid-cols-2 lg:mt-14"
               >
                 {commercialPlans.map((plan) => {
                   const meta = planMeta[plan.id] ?? { usdRef: 30, subtitle: "" };
                   const featured = Boolean(meta.featured);
+
+                  const displayPrice =
+                    currency === "mxn"
+                      ? { main: `$${plan.monthlyAmount}`, unit: "MXN / mes", secondary: `Ref. $${meta.usdRef} USD` }
+                      : currency === "usd"
+                        ? { main: `$${meta.usdRef}`, unit: "USD / mes", secondary: `$${plan.monthlyAmount} MXN` }
+                        : currency === "usdt"
+                          ? { main: `$${meta.usdRef}`, unit: "USDT / mes", secondary: "Binance Pay / ID" }
+                          : { main: `$${meta.usdRef}`, unit: "USD a tasa BCV", secondary: "Pago Móvil Venezuela" };
+
                   return (
                     <motion.article
                       key={plan.id}
@@ -541,14 +590,21 @@ export default function HomePage() {
                       </div>
 
                       <div className="mt-7 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-                        <span className="text-[56px] leading-none font-semibold tracking-[-0.05em] text-slate-900 sm:text-[62px]">
-                          ${plan.monthlyAmount}
-                        </span>
-                        <span className="text-base text-slate-500">
-                          {pricing.currency} / {pricing.period}
-                        </span>
-                        <span className="ml-auto rounded-full border border-emerald-200/80 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800">
-                          Ref. ${meta.usdRef} USD
+                        <AnimatePresence mode="wait">
+                          <motion.span
+                            key={`${plan.id}-${currency}`}
+                            initial={{ opacity: 0, y: 10 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -10 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            className="text-[54px] leading-none font-semibold tracking-[-0.05em] tabular-nums text-slate-900 sm:text-[60px]"
+                          >
+                            {displayPrice.main}
+                          </motion.span>
+                        </AnimatePresence>
+                        <span className="text-base text-slate-500">{displayPrice.unit}</span>
+                        <span className="ml-auto rounded-full border border-emerald-200/80 bg-emerald-50 px-2.5 py-1 font-mono text-[11px] font-medium text-emerald-800">
+                          {displayPrice.secondary}
                         </span>
                       </div>
                       <p className="mt-3 text-xs font-medium text-emerald-700">
@@ -595,13 +651,7 @@ export default function HomePage() {
                 })}
               </motion.div>
 
-              <motion.div
-                variants={fadeUp}
-                initial="hidden"
-                whileInView="visible"
-                viewport={revealViewport}
-                className="rim-card mt-8 rounded-2xl p-6 sm:p-7"
-              >
+              <ScrollReveal className="rim-card mt-8 rounded-2xl p-6 sm:p-7">
                 <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-3">
                     <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-emerald-200/70 bg-emerald-50 text-emerald-700">
@@ -628,38 +678,57 @@ export default function HomePage() {
                     ))}
                   </div>
                 </div>
-              </motion.div>
+              </ScrollReveal>
 
-              <motion.div
-                variants={fadeUp}
-                initial="hidden"
-                whileInView="visible"
-                viewport={revealViewport}
-                className="mx-auto mt-24 max-w-[820px]"
-              >
+              <ScrollReveal className="mx-auto mt-24 max-w-[820px]">
                 <p className="eyebrow text-center">PREGUNTAS FRECUENTES</p>
                 <h3 className="mt-3 mb-8 text-center text-3xl font-medium tracking-tight text-slate-900">
                   Antes de empezar
                 </h3>
                 <div className="space-y-3">
-                  {questions.map(({ question, answer }) => (
-                    <details
-                      key={question}
-                      className="group rim-card rounded-2xl px-6 py-5 transition-colors open:border-emerald-300/70"
-                    >
-                      <summary className="flex cursor-pointer list-none items-center justify-between gap-5 text-base font-medium text-slate-900 sm:text-lg [&::-webkit-details-marker]:hidden">
-                        {question}
-                        <span className="flex size-8 shrink-0 items-center justify-center rounded-full border border-emerald-200/80 bg-emerald-50 text-emerald-700 transition-transform duration-200 group-open:rotate-45">
-                          <Plus size={17} strokeWidth={1.8} aria-hidden="true" />
-                        </span>
-                      </summary>
-                      <p className="mt-4 max-w-2xl text-sm leading-7 text-slate-600 sm:text-base sm:leading-8">
-                        {answer}
-                      </p>
-                    </details>
-                  ))}
+                  {questions.map(({ question, answer }, index) => {
+                    const isOpen = openFaq === index;
+                    return (
+                      <div
+                        key={question}
+                        className={`rim-card overflow-hidden rounded-2xl transition-colors ${
+                          isOpen ? "border-emerald-300/70" : ""
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          onClick={() => setOpenFaq(isOpen ? null : index)}
+                          className="flex w-full items-center justify-between gap-5 px-6 py-5 text-left text-base font-medium text-slate-900 sm:text-lg"
+                        >
+                          <span>{question}</span>
+                          <motion.span
+                            animate={{ rotate: isOpen ? 45 : 0 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            className="flex size-8 shrink-0 items-center justify-center rounded-full border border-emerald-200/80 bg-emerald-50 text-emerald-700"
+                          >
+                            <Plus size={17} strokeWidth={1.8} aria-hidden="true" />
+                          </motion.span>
+                        </button>
+                        <AnimatePresence initial={false}>
+                          {isOpen && (
+                            <motion.div
+                              initial={{ height: 0, opacity: 0 }}
+                              animate={{ height: "auto", opacity: 1 }}
+                              exit={{ height: 0, opacity: 0 }}
+                              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                            >
+                              <p className="max-w-2xl px-6 pb-5 text-sm leading-7 text-slate-600 sm:text-base sm:leading-8">
+                                {answer}
+                              </p>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+                    );
+                  })}
                 </div>
-              </motion.div>
+              </ScrollReveal>
             </div>
           </section>
 
@@ -667,45 +736,42 @@ export default function HomePage() {
             aria-labelledby="closing-title"
             className="px-5 py-20 text-center sm:px-8 lg:py-28"
           >
-            <motion.div
-              variants={fadeUp}
-              initial="hidden"
-              whileInView="visible"
-              viewport={revealViewport}
-              className="void-panel relative mx-auto max-w-[1136px] overflow-hidden rounded-3xl px-6 py-20 sm:px-12 sm:py-24"
-            >
-              <StarField tone="dark" />
-              <div aria-hidden="true" className="aurora-divider absolute inset-x-0 top-0" />
-              <span className="relative inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-4 py-1.5 text-xs font-medium text-emerald-300">
-                <Sparkles size={14} aria-hidden="true" />
-                Instalación gratuita incluida
-              </span>
-              <h2 id="closing-title" className="landing-heading relative mx-auto mt-6 max-w-2xl">
-                Haz espacio para lo que viene.
-              </h2>
-              <p className="relative mx-auto mt-5 max-w-xl text-base leading-8 text-emerald-100/80 sm:text-lg">
-                Elige un horario y prueba el mismo proceso de reserva y avisos por WhatsApp que
-                usarán tus clientes.
-              </p>
-              <div className="relative mt-9 flex flex-col items-center justify-center gap-3.5 sm:flex-row">
-                <Button
-                  asChild
-                  className="landing-cta h-12 px-7 text-base font-medium shadow-[0_0_40px_#10b98166]"
-                >
-                  <Link href={ownerBookingPath}>
-                    Reservar ahora
-                    <ArrowUpRight size={18} aria-hidden="true" />
-                  </Link>
-                </Button>
-                <Button
-                  asChild
-                  variant="outline"
-                  className="h-12 border-emerald-400/30 bg-white/5 px-6 text-base text-emerald-50 backdrop-blur hover:border-emerald-300/60 hover:bg-emerald-500/15 hover:text-white"
-                >
-                  <Link href="/demo">Explorar demo interactiva</Link>
-                </Button>
+            <ScrollReveal>
+              <div className="void-panel relative mx-auto max-w-[1136px] overflow-hidden rounded-3xl px-6 py-20 sm:px-12 sm:py-24">
+                <div aria-hidden="true" className="aurora-divider absolute inset-x-0 top-0" />
+                <p className="relative font-mono text-[11px] font-medium tracking-[0.18em] text-emerald-300 uppercase">
+                  Instalación gratuita incluida · Sin contratos
+                </p>
+                <h2 id="closing-title" className="landing-heading relative mx-auto mt-5 max-w-2xl">
+                  Haz espacio para{" "}
+                  <span className="editorial-italic text-emerald-300">lo que viene.</span>
+                </h2>
+                <p className="relative mx-auto mt-5 max-w-xl text-base leading-8 text-emerald-100/80 sm:text-lg">
+                  Elige un horario y prueba el mismo proceso de reserva y avisos por WhatsApp que
+                  usarán tus clientes.
+                </p>
+                <div className="relative mt-9 flex flex-col items-center justify-center gap-3.5 sm:flex-row">
+                  <MagneticWrap>
+                    <Button
+                      asChild
+                      className="landing-cta h-12 px-7 text-base font-medium shadow-[0_0_40px_#10b98166]"
+                    >
+                      <Link href={ownerBookingPath}>
+                        Reservar ahora
+                        <ArrowUpRight size={18} aria-hidden="true" />
+                      </Link>
+                    </Button>
+                  </MagneticWrap>
+                  <Button
+                    asChild
+                    variant="outline"
+                    className="h-12 border-emerald-400/30 bg-white/5 px-6 text-base text-emerald-50 backdrop-blur hover:border-emerald-300/60 hover:bg-emerald-500/15 hover:text-white"
+                  >
+                    <Link href="/demo">Explorar demo interactiva</Link>
+                  </Button>
+                </div>
               </div>
-            </motion.div>
+            </ScrollReveal>
           </section>
         </main>
 
@@ -719,7 +785,7 @@ export default function HomePage() {
                   para negocios de servicios.
                 </p>
                 <div className="mt-5 inline-flex items-center gap-2 rounded-full border border-emerald-200/80 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800">
-                  <span className="pulse-dot size-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                  <span className="size-2 rounded-full bg-emerald-500" aria-hidden="true" />
                   Operativo · WhatsApp Cloud API
                 </div>
               </div>
@@ -737,6 +803,11 @@ export default function HomePage() {
                   <li>
                     <a href="#funcionalidades" className="transition-colors hover:text-primary">
                       Funcionalidades
+                    </a>
+                  </li>
+                  <li>
+                    <a href="#impacto" className="transition-colors hover:text-primary">
+                      Simulador de impacto
                     </a>
                   </li>
                   <li>

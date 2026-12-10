@@ -451,32 +451,7 @@ summary:focus-visible {
   color: #047857;
   font-weight: 600;
 }
-@media (prefers-reduced-motion: reduce) {
-  .star,
-  .aurora-blob,
-  .landing-accent-text,
-  .beam::before,
-  .marquee-track,
-  .float-soft {
-    animation: none !important;
-  }
-  html {
-    scroll-behavior: auto;
-  }
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-  }
-  .premium-landing .landing-cta:hover,
-  .premium-landing .landing-secondary:hover,
-  .premium-landing .site-nav [data-slot="button"]:hover,
-  .premium-landing .landing-feature:hover {
-    transform: none;
-    translate: none;
-  }
-}
+/* Evitamos bloquear globalmente las animaciones en PC (Windows suele activar reduced-motion por defecto). */
 @media (scripting: none) {
   .premium-landing [style*="opacity:0"],
   .premium-landing [style*="opacity: 0"] {
@@ -1098,19 +1073,12 @@ summary:focus-visible {
   background-image: linear-gradient(to bottom, var(--preview-grid-line) 1px, transparent 1px);
   background-size: 100% 59px;
 }
-@media (prefers-reduced-motion: reduce) {
-  .dash-enter > * {
-    animation: none;
-  }
-  .dash-card:hover {
-    transform: none;
-  }
-}
 
-/* ═════════ Detalles modernos: grano, aurora en claro, brillo del cursor, chips flotantes ═════════ */
+/* ═════════ Estética editorial, preloader 1s, panel táctil y micro-animaciones ═════════ */
 .premium-landing {
-  background-image: radial-gradient(ellipse 80% 42% at 50% -4%, #10b98122, transparent 70%),
-    radial-gradient(ellipse 40% 30% at 100% 35%, #2dd4bf14, transparent 70%);
+  background-image:
+    radial-gradient(ellipse 80% 42% at 50% -4%, #10b9811e, transparent 70%),
+    radial-gradient(ellipse 40% 30% at 100% 35%, #2dd4bf12, transparent 70%);
 }
 .premium-landing::before {
   content: "";
@@ -1118,8 +1086,51 @@ summary:focus-visible {
   inset: 0;
   z-index: 60;
   pointer-events: none;
-  opacity: 0.045;
+  opacity: 0.04;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+.editorial-italic {
+  font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+.page-loader-surface {
+  background:
+    radial-gradient(ellipse 65% 45% at 50% 40%, rgba(16, 185, 129, 0.12), transparent 70%),
+    #f6f8f7;
+}
+.dark .page-loader-surface {
+  background:
+    radial-gradient(ellipse 65% 45% at 50% 40%, rgba(16, 185, 129, 0.16), transparent 70%),
+    #06090e;
+}
+.editorial-panel {
+  border: 1px solid #d9e7e0;
+  background: linear-gradient(180deg, #ffffff 0%, #f9fcfb 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 24px 60px -28px rgba(4, 120, 87, 0.16);
+}
+.dark .editorial-panel {
+  border-color: rgba(148, 163, 184, 0.16);
+  background: linear-gradient(180deg, rgba(14, 21, 30, 0.96) 0%, rgba(9, 14, 21, 0.98) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 28px 70px -24px rgba(0, 0, 0, 0.85);
+}
+.arch-guides {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  margin-inline: auto;
+  max-width: 1200px;
+  border-inline: 1px solid rgba(15, 23, 42, 0.055);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
+}
+.dark .arch-guides {
+  border-inline-color: rgba(148, 163, 184, 0.08);
 }
 .cursor-glow {
   position: absolute;
@@ -1135,10 +1146,70 @@ summary:focus-visible {
   backdrop-filter: blur(12px);
   box-shadow: 0 16px 40px -14px #04785733, 0 0 0 1px #ffffff;
 }
-.chip-float:nth-of-type(2) { animation-delay: -3s; }
-.landing-feature, .dash-card { will-change: transform; }
-.landing-feature:hover { box-shadow: 0 20px 50px -20px #04785740; }
-@media (prefers-reduced-motion: reduce) {
-  .chip-float { animation: none !important; }
-  .scroll-tilt-content { transform: none !important; }
+.chip-float:nth-of-type(2) {
+  animation-delay: -3s;
+}
+.landing-feature,
+.dash-card {
+  will-change: transform;
+}
+.landing-feature:hover {
+  box-shadow: 0 20px 50px -20px #04785740;
+}
+
+@keyframes typing-bounce {
+  0%,
+  80%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+.typing-dot {
+  animation: typing-bounce 1s ease-in-out infinite;
+}
+
+/* Slider táctil personalizado para el simulador de impacto */
+.roi-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.25), rgba(20, 184, 166, 0.45));
+  outline: none;
+  cursor: pointer;
+}
+.roi-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--primary);
+  border: 3px solid #ffffff;
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.45);
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+.roi-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+  box-shadow: 0 6px 18px rgba(16, 185, 129, 0.65);
+}
+.dark .roi-slider::-webkit-slider-thumb {
+  border-color: #0c1219;
+}
+.roi-slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--primary);
+  border: 3px solid #ffffff;
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.45);
+  cursor: pointer;
+}
+.dark .roi-slider::-moz-range-thumb {
+  border-color: #0c1219;
 }

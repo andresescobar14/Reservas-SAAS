@@ -12,6 +12,7 @@ import { ownerBookingPath } from "@/lib/public-booking";
 const links = [
   { id: "whatsapp-ia", label: "WhatsApp IA" },
   { id: "funcionalidades", label: "Producto" },
+  { id: "impacto", label: "Impacto" },
   { id: "como-funciona", label: "Cómo funciona" },
   { id: "precios", label: "Precios" },
 ] as const;
@@ -21,23 +22,28 @@ export function SiteHeader() {
   const [active, setActive] = useState<string>("");
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 24);
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
+    const updateActiveSection = () => {
+      const scrollY = window.scrollY;
+      setScrolled(scrollY > 24);
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) if (entry.isIntersecting) setActive(entry.target.id);
-      },
-      { rootMargin: "-40% 0px -52% 0px" },
-    );
-    for (const { id } of links) {
-      const node = document.getElementById(id);
-      if (node) observer.observe(node);
-    }
+      // Si estamos en el hero (arriba de la primera sección), ninguna pestaña se marca activa.
+      const probe = scrollY + window.innerHeight * 0.34;
+      let current = "";
+      for (const { id } of links) {
+        const node = document.getElementById(id);
+        if (!node) continue;
+        const top = node.getBoundingClientRect().top + scrollY;
+        if (probe >= top) current = id;
+      }
+      setActive(current);
+    };
+
+    updateActiveSection();
+    window.addEventListener("scroll", updateActiveSection, { passive: true });
+    window.addEventListener("resize", updateActiveSection, { passive: true });
     return () => {
-      window.removeEventListener("scroll", onScroll);
-      observer.disconnect();
+      window.removeEventListener("scroll", updateActiveSection);
+      window.removeEventListener("resize", updateActiveSection);
     };
   }, []);
 
@@ -46,9 +52,9 @@ export function SiteHeader() {
       <motion.nav
         aria-label="Navegación principal"
         data-scrolled={scrolled}
-        initial={{ opacity: 0, y: -16 }}
+        initial={{ opacity: 0, y: -14 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
+        transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
         className="site-nav"
       >
         <div
@@ -57,7 +63,7 @@ export function SiteHeader() {
           }`}
         >
           <Brand />
-          <div className="hidden items-center gap-1 text-sm font-medium text-slate-600 lg:flex">
+          <div className="hidden items-center gap-0.5 text-sm font-medium text-slate-600 lg:flex">
             {links.map(({ id, label }) => (
               <Link
                 key={id}
@@ -68,7 +74,7 @@ export function SiteHeader() {
                   <motion.span
                     layoutId="nav-active"
                     className="absolute inset-0 rounded-full border border-emerald-200/80 bg-emerald-50"
-                    transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                    transition={{ type: "spring", stiffness: 420, damping: 34 }}
                   />
                 )}
                 <span className={`relative ${active === id ? "text-emerald-800" : ""}`}>
@@ -102,12 +108,15 @@ export function SiteHeader() {
             </Button>
           </div>
         </div>
-        <div className="flex items-center justify-center gap-5 border-t border-slate-200/70 px-4 py-2.5 text-xs font-medium text-slate-600 sm:text-sm lg:hidden">
+        <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 border-t border-slate-200/70 px-4 py-2.5 text-xs font-medium text-slate-600 sm:text-sm lg:hidden">
           <Link href="/#whatsapp-ia" className="transition-colors hover:text-primary">
             WhatsApp IA
           </Link>
           <Link href="/#funcionalidades" className="transition-colors hover:text-primary">
             Producto
+          </Link>
+          <Link href="/#impacto" className="transition-colors hover:text-primary">
+            Impacto
           </Link>
           <Link href="/#precios" className="transition-colors hover:text-primary">
             Precios
