@@ -169,10 +169,14 @@ test("el asistente permanece desactivado mientras falte la configuración comple
     GEMINI_MODEL: " models/gemini-3.5-flash-lite ",
   });
   assert.equal(parsed.model, "gemini-3.5-flash-lite");
-  assert.deepEqual(parsed.fallbackModels, ["gemini-3.8-flash"]);
+  assert.deepEqual(parsed.fallbackModels, [
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-3.1-flash-lite",
+  ]);
   assert.deepEqual(
     readAssistantConfig({ ...env, GEMINI_API_KEY: "test" }).fallbackModels,
-    ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+    ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.1-flash-lite"],
   );
   assert.deepEqual(
     readAssistantConfig({
@@ -1055,6 +1059,88 @@ test("cambia a modelos de respaldo ante 503/429, responde temas generales y dest
     recent: [{ role: "model", text: firstFail.text }],
   });
   assert.notEqual(firstFail.text, secondFail.text);
+});
+
+test("circuit breaker evita repetir modelos con 503, adapta thinkingConfig, tolera cálculos válidos y responde 'Que incluyen ?' sin IA", async () => {
+  // 1) Circuit breaker + thinkingLevel minimal en respaldo + failover ante 404/MAX_TOKENS.
+  const calls = [];
+  const answer = createAssistantAnswer(
+    {
+      model: defaultModel,
+      fallbackModels: ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"],
+      apiKey: "test-key",
+    },
+    async (url, request) => {
+      const model = url.match(/models\/([^:]+):generateContent/)?.[1];
+      const body = JSON.parse(request.body);
+      calls.push({ model, thinkingConfig: body.generationConfig.thinkingConfig });
+      if (model === defaultModel) return new Response("Alta demanda", { status: 503 });
+      if (model === "gemini-3.5-flash-lite") {
+        if (body.contents.at(-1).parts.at(-1).text.includes("2 meses")) {
+          return providerReply("Dos meses del *Plan Esencial* son *$1,198 MXN* (la diferencia con Pro es de $300 MXN/mes y la instalación cuesta $0 MXN).");
+        }
+        return Response.json({ candidates: [{ finishReason: "MAX_TOKENS" }] });
+      }
+      return providerReply("La capital de Francia es *París*.");
+    },
+    { error() {}, warn() {}, info() {} },
+  );
+
+  // Turno 1: defaultModel devuelve 503 -> cambia a gemini-3.5-flash-lite con thinkingLevel minimal y acepta $1,198 MXN / $300 MXN / $0 MXN.
+  const multiMonth = await answer({ text: "¿Cuánto cuestan 2 meses del Plan Esencial?" });
+  assert.match(multiMonth.text, /\$1,198 MXN/);
+  assert.deepEqual(
+    calls.map((c) => c.model),
+    [defaultModel, "gemini-3.5-flash-lite"],
+  );
+  assert.deepEqual(calls[0].thinkingConfig, { thinkingLevel: "low" });
+  assert.deepEqual(calls[1].thinkingConfig, { thinkingLevel: "minimal" });
+
+  // Turno 2: defaultModel sigue en cooldown (60 s), así que empieza directo en gemini-3.5-flash-lite;
+  // como devuelve MAX_TOKENS, pasa a gemini-2.5-flash-lite usando thinkingBudget: 0 (no thinkingLevel).
+  calls.length = 0;
+  const general = await answer({ text: "¿Cuál es la capital de Francia?" });
+  assert.equal(general.text, "La capital de Francia es *París*.");
+  assert.deepEqual(
+    calls.map((c) => c.model),
+    ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"],
+  );
+  assert.deepEqual(calls[1].thinkingConfig, { thinkingBudget: 0 });
+
+  // 2) Precios inventados siguen rechazándose.
+  const wrongPrice = createAssistantAnswer(
+    { model: "gemini-3.5-flash-lite" },
+    async () => providerReply("El *Plan Esencial* cuesta $499 MXN al mes."),
+    { error() {}, warn() {} },
+  );
+  const rejected = await wrongPrice({ text: "¿Cuánto cuesta el plan esencial?" });
+  assert.match(rejected.text, /\$599 MXN/);
+  assert.doesNotMatch(rejected.text, /\$499/);
+
+  // 3) Reproducción exacta de la captura: "Que precios tienen los servicios" -> "Que incluyen ?" con todos los modelos caídos.
+  const allDown = createAssistantAnswer(
+    { model: defaultModel, fallbackModels: ["gemini-3.5-flash-lite"] },
+    async () => new Response("Alta demanda", { status: 503 }),
+    { error() {}, warn() {} },
+  );
+  const prices = await allDown({ text: "Que precios tienen los servicios" });
+  assert.match(prices.text, /Plan Esencial.*\$599 MXN/);
+  const includes = await allDown({
+    text: "Que incluyen ?",
+    recent: [
+      { role: "user", text: "Que precios tienen los servicios" },
+      { role: "model", text: prices.text },
+    ],
+  });
+  assert.match(includes.text, /Plan Esencial.*Agenda web personalizada/);
+  assert.match(includes.text, /Plan Pro con Agente de IA.*24 horas/);
+  assert.doesNotMatch(includes.text, /inconveniente momentáneo/);
+
+  // 4) Preguntas de prueba gratuita y horarios también responden sin IA.
+  const trial = await allDown({ text: "¿Tienen prueba gratis?" });
+  assert.match(trial.text, /prueba gratuita de 7 días/i);
+  const hours = await allDown({ text: "¿En qué horario envían recordatorios?" });
+  assert.match(hours.text, /08:00 y las 20:00/);
 });
 
 test("bandeja real: captura cifrada, deduplicación, permisos y aislamiento de números/empresas", async (t) => {

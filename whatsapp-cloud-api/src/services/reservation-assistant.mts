@@ -234,7 +234,8 @@ export function classifyAssistantAttachment(message: {
 }
 
 const modelPattern = /^gemini-[a-z0-9.-]{1,80}$/;
-const defaultFallbackModels = "gemini-3.8-flash,gemini-3.5-flash-lite";
+const defaultFallbackModels =
+  "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash,gemini-3.1-flash-lite";
 
 export function readAssistantConfig(env: NodeJS.ProcessEnv = process.env) {
   const companyId = env.ASSISTANT_COMPANY_ID?.toLowerCase() ?? "";
@@ -259,7 +260,7 @@ export function readAssistantConfig(env: NodeJS.ProcessEnv = process.env) {
         .map((value) => value.trim().replace(/^models\//, ""))
         .filter((value) => modelPattern.test(value) && value !== model),
     ),
-  ].slice(0, 3);
+  ].slice(0, 4);
   return { companyId, phoneId, businessPhone, model, apiKey, fallbackModels };
 }
 
@@ -589,9 +590,19 @@ async function providerFallback(
   const plan = planMentioned(words);
   const compares =
     /\b(?:diferencia|diferencias|comparar|comparacion|ambos planes|los planes)\b/.test(words);
+  const recentMentionsPlans = recent
+    .slice(-4)
+    .some(({ text }) =>
+      /\b(?:plan(?:es)?|esencial|pro|599|899|servicios?|tarifas?|precios?)\b/.test(normalize(text)),
+    );
   const asksForFeatures =
-    /\b(?:incluye|incluyen|contiene|contienen|beneficios|ofrece|ofrecen|funciona)\b/.test(words);
-  if ((compares || asksForFeatures) && /\b(?:plan(?:es)?|esencial|pro)\b/.test(words)) {
+    /\b(?:incluye|incluyen|contiene|contienen|trae|traen|beneficios|caracteristicas|detalles|ofrece|ofrecen|funciona)\b/.test(
+      words,
+    );
+  const asksAboutPlans =
+    /\b(?:plan(?:es)?|esencial|pro|servicios?|ambos|los dos|cada uno)\b/.test(words) ||
+    recentMentionsPlans;
+  if ((compares || asksForFeatures) && asksAboutPlans) {
     // Las preguntas informativas toman el plan del diálogo, no el de un cobro previo.
     const mentioned = recent.findLast(
       ({ role, text }) => role === "user" && planMentioned(normalize(text)),
@@ -609,6 +620,20 @@ async function providerFallback(
       ].join("\n"),
     };
   }
+  if (
+    /\b(?:prueba(?: gratis| gratuita)?|trial|periodo de prueba|probar(?:lo)? gratis)\b/.test(words)
+  )
+    return {
+      text: "Ofrecemos una prueba gratuita de 7 días (hasta 35 avisos por WhatsApp) para que conozcas la plataforma antes de activar un plan.",
+    };
+  if (
+    /\b(?:horarios?|hora(?:s)? de atencion|a que hora|cuando (?:atienden|trabajan|envian))\b/.test(
+      words,
+    )
+  )
+    return {
+      text: "La agenda web recibe reservas las 24 horas y los recordatorios automáticos por WhatsApp se envían entre las 08:00 y las 20:00 según la zona horaria de tu negocio.",
+    };
   if (
     /\b(?:demo|demostracion|enlace (?:de |para )?reservas?|link (?:de |para )?reservas?)\b/.test(
       words,
@@ -778,6 +803,34 @@ function whatsappText(text: string) {
   return `${(cutoff > 2500 ? slice.slice(0, cutoff) : slice).trim()}…`;
 }
 
+function thinkingConfigFor(model: string, hasImage: boolean, isFallback: boolean) {
+  // Gemini 2.5 usa thinkingBudget; enviar thinkingLevel devuelve HTTP 400.
+  if (/^gemini-2\.5/.test(model)) {
+    return { thinkingBudget: hasImage ? 1024 : 0 };
+  }
+  // En respaldos priorizamos respuesta rápida (minimal en texto, low en imagen) para evitar timeouts.
+  return {
+    thinkingLevel: hasImage ? (isFallback ? "low" : "medium") : isFallback ? "minimal" : "low",
+  };
+}
+
+function parsePriceNumber(raw: string) {
+  const cleaned = raw.replace(/\.$/, "").replace(/,(?=\d{3}(?:\D|$))/g, "");
+  return Number(cleaned);
+}
+
+function isAllowedCommercialAmount(amount: number) {
+  if (!Number.isFinite(amount)) return false;
+  const basePrices = [plans.esencial.price, plans.pro.price, plans.esencial.usdt, plans.pro.usdt];
+  const planDiff = Math.abs(plans.pro.price - plans.esencial.price);
+  if (amount === 0 || amount === planDiff || basePrices.includes(amount)) return true;
+  // Permite cálculos exactos de varios meses (2 a 12) de cualquiera de los planes oficiales.
+  for (let months = 2; months <= 12; months++) {
+    if (basePrices.some((price) => price * months === amount)) return true;
+  }
+  return false;
+}
+
 export function createAssistantAnswer(
   config: ProviderConfig,
   request: typeof fetch = fetch,
@@ -787,22 +840,36 @@ export function createAssistantAnswer(
   const getBcvRateContext = createBcvRateContext(requestBcv, logger);
   const hideKey = (value: string) =>
     config.apiKey ? value.replaceAll(config.apiKey, "[clave oculta]") : value;
+  const unhealthyUntil = new Map<string, number>();
+  const markUnhealthy = (model: string, ms: number) => {
+    unhealthyUntil.set(model, Date.now() + ms);
+  };
 
-  async function requestProvider(body: string): Promise<string | undefined> {
+  async function requestProvider(
+    buildBody: (options: { model: string; isFallback: boolean }) => string,
+  ): Promise<string | undefined> {
     const fallbacks = (config.fallbackModels ?? []).filter((model) => model !== config.model);
-    // Sin modelos alternos se reintenta el mismo modelo una vez; con alternos se cambia de modelo.
-    const attempts = fallbacks.length
-      ? [
-          { model: config.model, timeout: 15_000 },
-          ...fallbacks.map((model) => ({ model, timeout: 7_000 })),
-        ]
-      : [
-          { model: config.model, timeout: 15_000 },
-          { model: config.model, timeout: 7_000 },
-        ];
+    const now = Date.now();
+    // Sin modelos alternos se reintenta el mismo modelo una vez; con alternos priorizamos modelos sanos.
+    let attempts: { model: string; timeout: number; isFallback: boolean }[];
+    if (fallbacks.length) {
+      const configured = [config.model, ...fallbacks];
+      const healthy = configured.filter((model) => (unhealthyUntil.get(model) ?? 0) <= now);
+      const cooledDown = configured.filter((model) => (unhealthyUntil.get(model) ?? 0) > now);
+      attempts = [...healthy, ...cooledDown].map((model, index) => ({
+        model,
+        timeout: index === 0 ? 10_000 : 11_000,
+        isFallback: model !== config.model || index > 0,
+      }));
+    } else {
+      attempts = [
+        { model: config.model, timeout: 15_000, isFallback: false },
+        { model: config.model, timeout: 7_000, isFallback: false },
+      ];
+    }
     // Acota los intentos para dejar margen al envío dentro de la concesión de la cola (40 s).
-    const deadline = Date.now() + 30_000;
-    for (const [index, { model, timeout }] of attempts.entries()) {
+    const deadline = Date.now() + 32_000;
+    for (const [index, { model, timeout, isFallback }] of attempts.entries()) {
       const remaining = deadline - Date.now();
       if (index > 0 && remaining < 3_000) break;
       const next = attempts[index + 1];
@@ -815,11 +882,12 @@ export function createAssistantAnswer(
             headers: { "content-type": "application/json", "x-goog-api-key": config.apiKey ?? "" },
             redirect: "error",
             signal: AbortSignal.timeout(Math.min(timeout, remaining)),
-            body,
+            body: buildBody({ model, isFallback }),
           },
         );
         if (response.ok) {
           const { text: answer, diagnostics } = parseResponsePayload(await response.json());
+          unhealthyUntil.delete(model);
           if (
             diagnostics.modelVersion ||
             diagnostics.finishReason ||
@@ -841,15 +909,35 @@ export function createAssistantAnswer(
           status: response.status,
           body: hideKey(responseBody),
         });
-        // Un 429 es una cuota por modelo: solo vale la pena si el siguiente intento usa otro modelo.
+        const hasDifferentNext = next !== undefined && next.model !== model;
+        if ([408, 500, 502, 503, 504].includes(response.status)) {
+          markUnhealthy(model, 60_000);
+        } else if (response.status === 429) {
+          markUnhealthy(model, 90_000);
+        } else if (response.status === 400 || response.status === 404) {
+          markUnhealthy(model, 300_000);
+        }
+        // Un 429/400/404 es específico del modelo: solo vale la pena si el siguiente intento usa otro modelo.
         const retryable =
           [408, 500, 502, 503, 504].includes(response.status) ||
-          (response.status === 429 && next !== undefined && next.model !== model);
+          ([400, 404, 429].includes(response.status) && hasDifferentNext);
         if (!next || !retryable) return undefined;
         retryReason = `http_${response.status}`;
       } catch (error) {
-        if (!next || !isTemporaryTransportError(error)) throw error;
-        retryReason = isProviderTimeout(error) ? "timeout" : "transport";
+        const isTemp = isTemporaryTransportError(error);
+        const isOutputLimit = error instanceof OutputLimitError;
+        if (isTemp) markUnhealthy(model, 60_000);
+        if (!next || (!isTemp && !(isOutputLimit && next.model !== model))) {
+          if (error instanceof Error) {
+            Object.assign(error, { model });
+          }
+          throw error;
+        }
+        retryReason = isOutputLimit
+          ? "output_limit"
+          : isProviderTimeout(error)
+            ? "timeout"
+            : "transport";
       }
       logger.warn?.("[assistant:provider] Reintento por fallo temporal.", {
         model,
@@ -1037,27 +1125,23 @@ export function createAssistantAnswer(
     );
     try {
       const rate = await bcvContext;
-      const response = await requestProvider(
+      const systemText = [
+        ...rules,
+        "Ficha aprobada:",
+        ...facts,
+        "Referencia de cobro para Pago Móvil:",
+        ...bcvQuoteLines(rate),
+        ...(hasPaymentAction ? [`Estado del cobro: ${JSON.stringify(state)}`] : []),
+      ].join("\n");
+      const contents = contentsFor(text, recent, image);
+      const response = await requestProvider(({ model, isFallback }) =>
         JSON.stringify({
-          systemInstruction: {
-            parts: [
-              {
-                text: [
-                  ...rules,
-                  "Ficha aprobada:",
-                  ...facts,
-                  "Referencia de cobro para Pago Móvil:",
-                  ...bcvQuoteLines(rate),
-                  ...(hasPaymentAction ? [`Estado del cobro: ${JSON.stringify(state)}`] : []),
-                ].join("\n"),
-              },
-            ],
-          },
-          contents: contentsFor(text, recent, image),
+          systemInstruction: { parts: [{ text: systemText }] },
+          contents,
           generationConfig: {
             temperature: 0.4,
             maxOutputTokens: 1500,
-            thinkingConfig: { thinkingLevel: image ? "medium" : "low" },
+            thinkingConfig: thinkingConfigFor(model, Boolean(image), isFallback),
             responseMimeType: "application/json",
             responseJsonSchema: {
               type: "object",
@@ -1124,20 +1208,18 @@ export function createAssistantAnswer(
             ),
           ]
         : [];
-      const allowedPrices = [plans.esencial.price, plans.pro.price, plans.esencial.usdt, plans.pro.usdt];
       if (
-        mxnPrices.some(
-          (match) =>
-            !allowedPrices.some(
-              (price) => price === Number((match[1] ?? match[2]).replace(/\.$/, "")),
-            ),
-        )
+        mxnPrices.some((match) => !isAllowedCommercialAmount(parsePriceNumber(match[1] ?? match[2])))
       )
         throw new Error("La respuesta no cumple el formato o los importes comerciales.");
       return { text: answer };
     } catch (error) {
+      const failedModel =
+        error instanceof Error && "model" in error && typeof error.model === "string"
+          ? error.model
+          : config.model;
       logger.error?.("[assistant:provider]", {
-        model: config.model,
+        model: failedModel,
         ...(error instanceof OutputLimitError ? { reason: "output_limit" } : {}),
         ...(isProviderTimeout(error) ? { reason: "timeout" } : {}),
         error: hideKey(inspect(error)),
