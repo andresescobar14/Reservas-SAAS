@@ -1236,6 +1236,19 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
   const general = await answer({ text: "Si compro 3 cafés de $45 pesos, ¿cuánto gasto?" });
   assert.equal(general.text, "Tres cafés de $45 pesos cuestan *$135 pesos* en total.");
 
+  // Regresión: $30 USD y $45 USD junto a nombres de planes nunca deben disparar falso rechazo por backtracking.
+  const usdAnswer = createAssistantAnswer(
+    { apiKey: "test-key", models: testModels },
+    async () =>
+      providerReply(
+        "Trabajamos con tasa BCV oficial: *Plan Esencial* ($30 USD) y *Plan Pro* ($45 USD).",
+      ),
+    { error() {}, warn() {}, info() {} },
+  );
+  const usdReply = await usdAnswer({ text: "¿Qué tasa manejan v?" });
+  assert.match(usdReply.text, /\$30 USD/);
+  assert.match(usdReply.text, /\$45 USD/);
+
   const wrongPrice = createAssistantAnswer(
     { apiKey: "test-key", models: testModels },
     async () => providerReply("El *Plan Esencial* cuesta $499 MXN al mes."),

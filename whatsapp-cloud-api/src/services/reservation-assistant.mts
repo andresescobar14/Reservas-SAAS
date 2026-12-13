@@ -1629,7 +1629,7 @@ export function createAssistantAnswer(
       const mxnPrices = mentionsBusinessPlans
         ? [
             ...answer.matchAll(
-              /\$\s*([\d.,]+)(?!\*?\s*(?:USD|USDT|d[oó]lares|Bs\.?|VES)\b)|\b([\d.,]+)\*?\s*(?:MXN|pesos)\b/gi,
+              /\$\s*([\d.,]+)(?![\d.,])(?!\*?\s*(?:USD|USDT|d[oó]lares|Bs\.?|VES)\b)|\b([\d.,]+)(?![\d.,])\*?\s*(?:MXN|pesos)\b/gi,
             ),
           ]
         : [];
