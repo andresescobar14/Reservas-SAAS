@@ -568,7 +568,12 @@ function asksForBinanceAmount(words: string, method?: Method) {
 }
 
 function asksForBcvAmount(words: string) {
-  if (/^(?:y )?(?:seria cuanto|cuanto seria|en (?:usd|dolares|ves|bs|bolivares))$/.test(words))
+  if (
+    /^(?:y )?(?:seria cuanto|cuanto seria|en (?:usd|dolares|ves|bs|bolivares))$/.test(words) ||
+    /^(?:(?:que|cual(?: es)?|a que)\s+(?:la\s+)?tasa(?:\s+(?:de cambio|manejan|usan|aplican|tienen|cobran|del dia|bcv|oficial))?|tasa(?:\s+(?:bcv|del dia|de cambio))?)$/.test(
+      words,
+    )
+  )
     return true;
   const mentionsCurrency = /\b(?:usd|dolares|ves|bs|bolivares|bcv|pago movil)\b/.test(words);
   const mentionsRateOrPrice =
@@ -1624,12 +1629,15 @@ export function createAssistantAnswer(
       const mxnPrices = mentionsBusinessPlans
         ? [
             ...answer.matchAll(
-              /\$\s*([\d.,]+)(?!\s*(?:USD|USDT|d[oó]lares|Bs\.?|VES)\b)|\b([\d.,]+)\s*(?:MXN|pesos)\b/gi,
+              /\$\s*([\d.,]+)(?!\*?\s*(?:USD|USDT|d[oó]lares|Bs\.?|VES)\b)|\b([\d.,]+)\*?\s*(?:MXN|pesos)\b/gi,
             ),
           ]
         : [];
       if (
-        mxnPrices.some((match) => !isAllowedCommercialAmount(parsePriceNumber(match[1] ?? match[2])))
+        mxnPrices.some((match) => {
+          const value = parsePriceNumber(match[1] ?? match[2]);
+          return value !== 1 && !isAllowedCommercialAmount(value);
+        })
       )
         throw new Error("La respuesta no cumple el formato o los importes comerciales.");
       return withTranscript({ text: answer });
