@@ -82,7 +82,14 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
           event.phoneId,
           thread.id,
           thread.peer_hash,
-          encrypt(JSON.stringify({ version: 1, text: event.body, mediaId: event.mediaId })),
+          encrypt(
+            JSON.stringify({
+              version: 1,
+              text: event.body,
+              mediaId: event.mediaId,
+              ...(event.mediaType ? { mediaType: event.mediaType } : {}),
+            }),
+          ),
           event.messageId,
           event.sentAt,
         ],
@@ -128,7 +135,7 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
       const {
         rows: [owner],
       } = await pool.query(
-        `select c.owner_id,w.whatsapp_token_oficial from public.companies c
+        `select c.owner_id,w.whatsapp_token_oficial,w.ai_api_key_encrypted from public.companies c
          join whatsapp_cloud.companies w on w.company_id=c.id
          where c.id=$1 and c.internal_owner_access and w.whatsapp_phone_id=$2
            and w.connection_state='CONNECTED' and w.status_pago='ACTIVO'
@@ -147,7 +154,7 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
     },
 
     async context(job) {
-      const { text, mediaId } = readHistoryEntry(job.content, decrypt);
+      const { text, mediaId, mediaType } = readHistoryEntry(job.content, decrypt);
       const [{ rows: knowledge }, { rows: history }] = await Promise.all([
         pool
           .query(
@@ -176,7 +183,31 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
           return [];
         }
       });
-      return { text, recent, knowledge, mediaId };
+      return { text, recent, knowledge, mediaId, mediaType };
+    },
+
+    async saveReceipt(job, receipt) {
+      await pool.query(
+        `insert into whatsapp_cloud.payment_receipts
+         (company_id,phone_id,conversation_id,phone_number,message_id,tier,method,amount,currency,reference,receipt_date,plan,model)
+         values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         on conflict(company_id,phone_id,message_id) do nothing`,
+        [
+          job.company_id,
+          job.phone_id,
+          job.conversation_id,
+          job.phone_number,
+          job.message_id,
+          receipt.tier,
+          receipt.method || null,
+          receipt.amount,
+          receipt.currency || "USD",
+          receipt.reference,
+          receipt.date || null,
+          receipt.plan || null,
+          receipt.model || null,
+        ],
+      );
     },
 
     async beginReply(client, thread, job, reason) {
@@ -236,9 +267,24 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
     },
 
     async finish(job, state, result) {
+      const userTranscript =
+        state === "sent" && typeof result?.transcript === "string" && result.transcript.trim()
+          ? encrypt(JSON.stringify({ version: 1, text: result.transcript.trim() }))
+          : null;
+      const modelPayload = result
+        ? encrypt(
+            JSON.stringify({
+              version: 1,
+              text: result.text,
+              ...(result.payment ? { payment: result.payment } : {}),
+              ...(result.reason ? { reason: result.reason } : {}),
+            }),
+          )
+        : null;
       await pool.query(
         `with finished as (
-           update whatsapp_cloud.whatsapp_chat_history set state=$3,lease_id=null,lease_until=null
+           update whatsapp_cloud.whatsapp_chat_history
+           set state=$3,lease_id=null,lease_until=null,content=coalesce($5,content)
            where id=$1 and lease_id=$2 and state in ('generating','sending')
            returning id,company_id,phone_id,conversation_id,phone_number
          ), remembered as (
@@ -254,12 +300,7 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
          update whatsapp_cloud.chat_messages m set delivery='unknown'
          from finished f where $3='unknown' and m.company_id=f.company_id
            and m.idempotency_key=f.id and m.delivery='sending'`,
-        [
-          job.id,
-          job.lease_id,
-          state,
-          result ? encrypt(JSON.stringify({ version: 1, ...result })) : null,
-        ],
+        [job.id, job.lease_id, state, modelPayload, userTranscript],
       );
     },
 
@@ -273,7 +314,16 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
   };
 }
 
-async function runAssistantJob({ db, answer, send, typing, loadImage }) {
+async function runAssistantJob({
+  db,
+  answer,
+  send,
+  typing,
+  loadImage,
+  loadAudio,
+  decryptTenantKey,
+  logger = console,
+}) {
   const store = db.assistant;
   if (!store) return false;
   const job = await store.claim();
@@ -291,15 +341,46 @@ async function runAssistantJob({ db, answer, send, typing, loadImage }) {
               .then(() => typing(job, recipient))
               .catch(() => {})
           : null;
+      let tenantApiKey;
+      if (recipient.ai_api_key_encrypted && decryptTenantKey) {
+        try {
+          tenantApiKey = decryptTenantKey(recipient.ai_api_key_encrypted);
+        } catch (error) {
+          logger.error?.("[assistant:tenant-key] No se pudo descifrar la llave del negocio.", {
+            companyId: job.company_id,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       [result] = await Promise.all([
-        store.context(job).then(({ mediaId, ...context }) =>
+        store.context(job).then(({ mediaId, mediaType, ...context }) =>
           answer({
             ...context,
-            loadImage: loadImage && mediaId ? () => loadImage(job, recipient, mediaId) : undefined,
+            tenantId: job.company_id,
+            ...(tenantApiKey ? { tenantApiKey } : {}),
+            loadImage:
+              loadImage && mediaId && mediaType !== "audio"
+                ? () => loadImage(job, recipient, mediaId)
+                : undefined,
+            loadAudio:
+              loadAudio && mediaId && mediaType === "audio"
+                ? () => loadAudio(job, recipient, mediaId)
+                : undefined,
           }),
         ),
         indicator,
       ]);
+      if (result.receipt && store.saveReceipt) {
+        try {
+          await store.saveReceipt(job, result.receipt);
+        } catch (error) {
+          logger.error?.("[assistant:receipt] No se pudo registrar el comprobante.", {
+            companyId: job.company_id,
+            code: error?.code,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       const reserved = await db.chat.reserveReply(
         job.company_id,
         recipient.owner_id,
@@ -388,14 +469,24 @@ async function sendTypingIndicator({ config, http, decryptToken, job, recipient 
   );
 }
 
-async function loadAssistantImage({ config, http, decryptToken, job, recipient, mediaId }) {
+async function downloadMetaMedia({
+  config,
+  http,
+  decryptToken,
+  job,
+  recipient,
+  mediaId,
+  allowedMimeTypes,
+  maxBytes,
+  timeoutMs,
+  label,
+}) {
   if (typeof mediaId !== "string" || !/^\d{5,40}$/.test(mediaId))
-    throw new Error("Identificador de imagen inválido.");
+    throw new Error(`Identificador de ${label} inválido.`);
   const token = decryptToken(recipient.whatsapp_token_oficial, config.encryptionKey);
-  const maxBytes = 5 * 1024 * 1024;
   const options = {
     headers: { Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(4000),
+    signal: AbortSignal.timeout(timeoutMs),
     maxRedirects: 0,
   };
   let media;
@@ -406,21 +497,22 @@ async function loadAssistantImage({ config, http, decryptToken, job, recipient, 
     ));
   } catch (error) {
     throw new Error(
-      `No se pudo consultar la imagen en Meta (${error.response?.status ?? error.code ?? "transporte"}).`,
+      `No se pudo consultar el archivo de ${label} en Meta (${error.response?.status ?? error.code ?? "transporte"}).`,
     );
   }
   const url = typeof media?.url === "string" ? URL.parse(media.url) : null;
-  const mimeType = media?.mime_type;
+  const rawMime = typeof media?.mime_type === "string" ? media.mime_type : "";
+  const baseMime = rawMime.split(";")[0].trim().toLowerCase();
   if (
     !url ||
     url.origin !== "https://lookaside.fbsbx.com" ||
     url.username ||
     url.password ||
     !url.pathname.startsWith("/whatsapp_business/attachments/") ||
-    !["image/jpeg", "image/png", "image/webp"].includes(mimeType) ||
+    !allowedMimeTypes.includes(baseMime) ||
     (media.file_size != null && Number(media.file_size) > maxBytes)
   )
-    throw new Error("Meta devolvió una imagen incompatible.");
+    throw new Error(`Meta devolvió un archivo de ${label} incompatible.`);
   let data;
   try {
     ({ data } = await http.get(url.href, {
@@ -430,13 +522,57 @@ async function loadAssistantImage({ config, http, decryptToken, job, recipient, 
     }));
   } catch (error) {
     throw new Error(
-      `No se pudo descargar la imagen de Meta (${error.response?.status ?? error.code ?? "transporte"}).`,
+      `No se pudo descargar el archivo de ${label} de Meta (${error.response?.status ?? error.code ?? "transporte"}).`,
     );
   }
   const buffer = Buffer.from(data);
   if (!buffer.length || buffer.length > maxBytes)
-    throw new Error("La imagen de Meta supera el tamaño admitido o llegó vacía.");
-  return { mimeType, data: buffer.toString("base64") };
+    throw new Error(`El archivo de ${label} de Meta supera el tamaño admitido o llegó vacío.`);
+  return { mimeType: baseMime, data: buffer.toString("base64") };
+}
+
+function loadAssistantImage({ config, http, decryptToken, job, recipient, mediaId }) {
+  return downloadMetaMedia({
+    config,
+    http,
+    decryptToken,
+    job,
+    recipient,
+    mediaId,
+    allowedMimeTypes: ["image/jpeg", "image/png", "image/webp"],
+    maxBytes: 5 * 1024 * 1024,
+    timeoutMs: 4000,
+    label: "imagen",
+  });
+}
+
+function loadAssistantAudio({ config, http, decryptToken, job, recipient, mediaId }) {
+  return downloadMetaMedia({
+    config,
+    http,
+    decryptToken,
+    job,
+    recipient,
+    mediaId,
+    allowedMimeTypes: [
+      "audio/ogg",
+      "audio/opus",
+      "audio/mpeg",
+      "audio/mp3",
+      "audio/mp4",
+      "audio/m4a",
+      "audio/x-m4a",
+      "audio/aac",
+      "audio/amr",
+      "audio/wav",
+      "audio/x-wav",
+      "audio/flac",
+      "audio/webm",
+    ],
+    maxBytes: 10 * 1024 * 1024,
+    timeoutMs: 8000,
+    label: "audio",
+  });
 }
 
 module.exports = {
@@ -447,5 +583,6 @@ module.exports = {
   runAssistantJob,
   sendTypingIndicator,
   loadAssistantImage,
+  loadAssistantAudio,
   startAssistantWorker,
 };

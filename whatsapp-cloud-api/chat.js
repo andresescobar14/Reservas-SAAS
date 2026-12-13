@@ -47,6 +47,7 @@ function extractChatEvents(body) {
           sentAt: new Date(stamp * 1000).toISOString(),
           kind: supported ? "text" : "unsupported",
           ...(attachment?.mediaId ? { mediaId: attachment.mediaId } : {}),
+          ...(attachment?.mediaType ? { mediaType: attachment.mediaType } : {}),
           autoReply: Boolean(attachment) || (m.type === "text" && typeof m.text?.body === "string"),
           body: supported
             ? text.slice(0, 4096)

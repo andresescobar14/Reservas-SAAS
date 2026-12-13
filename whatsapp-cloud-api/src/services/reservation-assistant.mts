@@ -18,17 +18,56 @@ type HistoryRole = "user" | "model";
 type HistoryMessage = { role: HistoryRole; text: string; payment?: Payment };
 type Knowledge = { section_key: string; title?: string; content: string | null };
 type Image = { mimeType: string; data: string };
-type Result = { text: string; payment?: Payment; reason?: "requested" };
+type Audio = { mimeType: string; data: string };
+type ReceiptRecord = {
+  tier: 1 | 2;
+  method: string | null;
+  amount: number;
+  currency: string | null;
+  reference: string;
+  date: string | null;
+  plan?: Plan;
+  model?: string;
+};
+type Result = {
+  text: string;
+  payment?: Payment;
+  reason?: "requested";
+  receipt?: ReceiptRecord;
+  transcript?: string;
+};
 type Context = {
   text: string;
   knowledge?: Knowledge[];
   recent?: HistoryMessage[];
   loadImage?: () => Promise<Image>;
+  loadAudio?: () => Promise<Audio>;
+  // Llave propia del negocio para aislar su tope de gasto; si falta se usa la global.
+  tenantApiKey?: string;
+  // Identificador del negocio o teléfono normalizado que se envía como `user`.
+  tenantId?: string;
 };
-type ProviderConfig = { model: string; apiKey?: string; fallbackModels?: string[] };
-type ProviderLogger = Partial<Pick<Console, "error" | "warn" | "info">>;
+export type ModelConfig = {
+  text: string;
+  textFallback: string;
+  vision: string;
+  visionFallback: string;
+  audio: string;
+};
+type ProviderConfig = {
+  apiKey?: string;
+  siteUrl?: string;
+  companyId?: string;
+  models?: Partial<ModelConfig>;
+};
+type ProviderLogger = Partial<Pick<Console, "error" | "warn" | "info" | "log">>;
 type BcvRate = { value: number; publishedAt?: string };
-type BcvRateContext = { quotes: Record<Plan, string>; note: string };
+type BcvRateContext = {
+  quotes: Record<Plan, string>;
+  note: string;
+  rate?: number;
+  usd: Record<Plan, number>;
+};
 
 export const paymentDetailKeys = Object.keys(methods);
 const heading = "Datos de pago de Reservas - Codesc";
@@ -74,6 +113,24 @@ const planFeatures = {
     "Agenda web personalizada, confirmación y recordatorio de citas por WhatsApp y gestión de clientes. Hasta 600 citas con avisos y 1,200 mensajes automáticos al mes.",
   pro: "Todo lo de Esencial más un agente configurado con la información de tu negocio que responde consultas y ayuda a agendar por WhatsApp las 24 horas.",
 } satisfies Record<Plan, string>;
+const voiceNoteAttachment = "[Nota de voz]";
+const voiceNotePrefix = "[Nota de voz]: ";
+const voiceNoteRetry =
+  "No pude escuchar bien tu nota de voz. ¿Me escribes el mensaje o la repites, por favor?";
+const blurryReceipt =
+  "Recibí tu imagen, pero no logro leer con claridad el monto o la referencia del pago. ¿Me envías una captura más nítida y completa del comprobante?";
+const receiptReadingPrompt = [
+  "Analiza la imagen enviada por un cliente de WhatsApp y decide si es un comprobante de pago (Pago Móvil, transferencia bancaria, Binance, PayPal u otro).",
+  "Devuelve únicamente un objeto JSON con las claves isReceipt, confidence, method, amount, currency, reference, date y reason.",
+  'confidence vale "high" solo si estás seguro de la clasificación y, en un comprobante, el monto y la referencia se leen sin dudas. Si la foto está borrosa, cortada, con reflejos o tomada a otra pantalla, usa "low".',
+  "amount es un número sin separadores de miles (punto decimal). currency usa códigos como VES, USD, USDT o MXN. date conserva la fecha visible. reference es el número de operación o referencia.",
+  "No inventes datos: usa null en cualquier campo que no se lea con claridad. reason explica en una frase breve en español qué viste.",
+].join("\n");
+const transcriptionPrompt = [
+  "Transcribe fielmente al español la nota de voz de WhatsApp que envía un cliente.",
+  "Devuelve solo el texto dicho, sin comillas, títulos ni comentarios. No resumas, no respondas y no inventes información.",
+  "Si el audio está vacío, es inaudible o no contiene voz, responde exactamente [INAUDIBLE].",
+].join("\n");
 const rules = [
   "Eres el asistente virtual de Reservas - Codesc en WhatsApp. Respondes en el idioma del cliente (normalmente español) con un tono cercano, natural e inteligente.",
   "Modo dual: si el mensaje trata sobre Reservas - Codesc (agenda, planes, precios, horarios, pagos o avisos por WhatsApp), responde con precisión usando solo la ficha aprobada. Si el mensaje no tiene relación con el negocio (cultura general, consejos, cálculos, redacción, tecnología, recetas, charla casual u otro tema), respóndelo con naturalidad y conocimiento como un asistente general, sin forzar la venta ni redirigir a los planes.",
@@ -147,6 +204,8 @@ function createBcvRateContext(request: typeof fetch, logger: ProviderLogger) {
       note: rate
         ? `Tasa BCV${source}: ${rateFormat.format(rate.value)} Bs. por USD.`
         : "Para Pago Móvil se aplica la tasa oficial BCV del día.",
+      ...(rate ? { rate: rate.value } : {}),
+      usd,
     };
   }
   const fallback = format();
@@ -212,12 +271,18 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-type Attachment = { id?: string; caption?: string; filename?: string };
+type Attachment = { id?: string; caption?: string; filename?: string; mime_type?: string };
 export function classifyAssistantAttachment(message: {
   type?: string;
   image?: Attachment;
   document?: Attachment;
+  audio?: Attachment;
 }) {
+  if (message.type === "audio") {
+    const id = message.audio?.id;
+    if (typeof id !== "string" || !/^\d{5,40}$/.test(id)) return null;
+    return { body: voiceNoteAttachment, mediaId: id, mediaType: "audio" as const };
+  }
   if (message.type !== "image" && message.type !== "document") return null;
   const media = message[message.type];
   if (typeof media?.id !== "string" || !media.id) return null;
@@ -233,36 +298,43 @@ export function classifyAssistantAttachment(message: {
   return { body: caption || unidentifiedAttachment, mediaId };
 }
 
-const modelPattern = /^gemini-[a-z0-9.-]{1,80}$/;
-const defaultFallbackModels =
-  "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash,gemini-3.1-flash-lite";
+const providerUrl = "https://openrouter.ai/api/v1/chat/completions";
+const providerTimeoutMs = 20_000;
+const modelPattern = /^[a-z0-9][a-z0-9._-]{0,80}\/[a-z0-9][a-z0-9._:-]{0,120}$/i;
+
+function envModel(value: string | undefined, defaultValue: string) {
+  const model = value?.trim();
+  return model && modelPattern.test(model) ? model : defaultValue;
+}
+
+// Identificadores de modelo configurables por entorno; los valores por defecto viven solo aquí.
+export function readModelConfig(env: NodeJS.ProcessEnv = process.env): ModelConfig {
+  return {
+    text: envModel(env.OPENROUTER_TEXT_MODEL, "anthropic/claude-haiku-5.5"),
+    textFallback: envModel(env.OPENROUTER_TEXT_FALLBACK, "google/gemini-2.5-flash"),
+    vision: envModel(env.OPENROUTER_VISION_MODEL, "google/gemini-2.5-pro"),
+    visionFallback: envModel(env.OPENROUTER_VISION_FALLBACK, "anthropic/claude-haiku-5.5"),
+    audio: envModel(env.OPENROUTER_AUDIO_MODEL, "google/gemini-2.5-flash-lite"),
+  };
+}
 
 export function readAssistantConfig(env: NodeJS.ProcessEnv = process.env) {
   const companyId = env.ASSISTANT_COMPANY_ID?.toLowerCase() ?? "";
   const phoneId = env.ASSISTANT_PHONE_ID ?? "";
   const businessPhone = env.ASSISTANT_BUSINESS_PHONE?.replace(/^\+/, "") ?? "";
-  const model = env.GEMINI_MODEL?.trim().replace(/^models\//, "") || "gemini-4-hydrogen";
-  const apiKey = env.GEMINI_API_KEY?.trim();
+  const apiKey = env.OPENROUTER_API_KEY?.trim();
   if (
     env.ASSISTANT_ENABLED !== "true" ||
     !apiKey ||
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(companyId) ||
     !/^\d{5,30}$/.test(phoneId) ||
-    !/^[1-9][0-9]{6,14}$/.test(businessPhone) ||
-    !modelPattern.test(model)
+    !/^[1-9][0-9]{6,14}$/.test(businessPhone)
   )
     return null;
-  // Modelos alternos para cuando el principal responde 503 (alta demanda), 429 o se agota el tiempo.
-  const fallbackModels = [
-    ...new Set(
-      (env.GEMINI_FALLBACK_MODELS ?? defaultFallbackModels)
-        .split(",")
-        .map((value) => value.trim().replace(/^models\//, ""))
-        .filter((value) => modelPattern.test(value) && value !== model),
-    ),
-  ].slice(0, 4);
-  return { companyId, phoneId, businessPhone, model, apiKey, fallbackModels };
+  const siteUrl = env.OPENROUTER_SITE_URL?.trim() || "https://reservas-codesc.app";
+  return { companyId, phoneId, businessPhone, apiKey, siteUrl, models: readModelConfig(env) };
 }
+
 
 function normalize(text: string) {
   return text
@@ -694,30 +766,59 @@ async function providerFallback(
   return { text: lastReply === temporaryIssue ? temporaryIssueRetry : temporaryIssue };
 }
 
-function contentsFor(text: string, recent: HistoryMessage[], image?: Image) {
-  type Part = { text: string } | { inlineData: Image };
-  const contents: { role: HistoryRole; parts: Part[] }[] = [];
-  function append(role: HistoryRole, part: Part) {
-    if (!contents.length && role === "model") return;
-    const last = contents.at(-1);
-    if (last?.role === role) last.parts.push(part);
-    else contents.push({ role, parts: [part] });
-  }
+type ChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } }
+  | { type: "input_audio"; input_audio: { data: string; format: string } };
+type ChatMessage = {
+  role: "system" | "user" | "assistant";
+  content: string | ChatContentPart[];
+};
+
+function chatMessagesFor(
+  systemText: string,
+  text: string,
+  recent: HistoryMessage[],
+  image?: Image,
+): ChatMessage[] {
+  const messages: ChatMessage[] = [{ role: "system", content: systemText }];
   for (const message of recent) {
     if (!message.text.trim() || message.text === handoff || message.text === previousUnavailable)
       continue;
     // Las respuestas de respaldo no aportan contexto y el modelo tendería a repetirlas.
     if (message.role === "model" && fallbackReplies.has(message.text)) continue;
     if (message.role === "model" && copiesInstructions(message.text)) continue;
+    const role = message.role === "model" ? "assistant" : "user";
+    if (messages.length === 1 && role === "assistant") continue;
     const body =
       message.role === "model" && message.text.startsWith(heading)
         ? "El asistente ya compartió los datos oficiales del método de pago."
         : redact(message.text);
-    append(message.role, { text: body });
+    const last = messages.at(-1);
+    if (last && last.role === role && typeof last.content === "string") {
+      last.content = `${last.content}\n${body}`;
+    } else {
+      messages.push({ role, content: body });
+    }
   }
-  append("user", { text: redact(text) });
-  if (image) append("user", { inlineData: image });
-  return contents;
+  const cleanText = redact(text);
+  if (image) {
+    messages.push({
+      role: "user",
+      content: [
+        { type: "text", text: cleanText },
+        { type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.data}` } },
+      ],
+    });
+  } else {
+    const last = messages.at(-1);
+    if (last && last.role === "user" && typeof last.content === "string") {
+      last.content = `${last.content}\n${cleanText}`;
+    } else {
+      messages.push({ role: "user", content: cleanText });
+    }
+  }
+  return messages;
 }
 
 class OutputLimitError extends Error {}
@@ -737,45 +838,205 @@ function isTemporaryTransportError(error: unknown) {
   );
 }
 
-function parseResponsePayload(payload: unknown) {
-  const root = record(payload);
-  const candidates = root?.candidates;
-  const candidate = Array.isArray(candidates) ? record(candidates[0]) : undefined;
-  const usage = record(root?.usageMetadata);
-  const diagnostics = {
-    modelVersion: typeof root?.modelVersion === "string" ? root.modelVersion : undefined,
-    finishReason: typeof candidate?.finishReason === "string" ? candidate.finishReason : undefined,
-    thoughtsTokenCount:
-      typeof usage?.thoughtsTokenCount === "number" ? usage.thoughtsTokenCount : undefined,
-  };
-  if (candidate?.finishReason === "MAX_TOKENS")
-    throw new OutputLimitError("La respuesta alcanzó el límite de tokens.");
-  if (candidate?.finishReason && candidate.finishReason !== "STOP") {
-    throw new Error(`Respuesta incompleta: ${String(candidate.finishReason)}`);
+type GatewayCompletion = {
+  text: string;
+  model?: string;
+  finishReason?: string;
+  promptTokens?: number;
+  completionTokens?: number;
+};
+
+function extractChoiceText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        const value = record(part);
+        return typeof value?.text === "string" ? value.text : "";
+      })
+      .join("");
   }
-  const parts = record(candidate?.content)?.parts;
-  if (!Array.isArray(parts)) throw new Error("El proveedor no devolvió partes de texto.");
-  const text = parts
-    .map((part) => {
-      const value = record(part);
-      return !value?.thought && typeof value?.text === "string" ? value.text : "";
-    })
-    .join("");
-  return { text, diagnostics };
+  return "";
 }
 
-function parseDecision(raw: string): Record<string, unknown> | undefined {
-  const cleaned = raw
+function parseChatCompletion(payload: unknown): GatewayCompletion {
+  const root = record(payload);
+  const choices = root?.choices;
+  const choice = Array.isArray(choices) ? record(choices[0]) : undefined;
+  const usage = record(root?.usage);
+  const finishReason =
+    typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined;
+  if (finishReason === "length") {
+    throw new OutputLimitError("La respuesta alcanzó el límite de tokens.");
+  }
+  const message = record(choice?.message);
+  const text = extractChoiceText(message?.content);
+  if (!text.trim()) throw new Error("La pasarela devolvió una respuesta vacía.");
+  return {
+    text,
+    model: typeof root?.model === "string" ? root.model : undefined,
+    finishReason,
+    promptTokens: typeof usage?.prompt_tokens === "number" ? usage.prompt_tokens : undefined,
+    completionTokens:
+      typeof usage?.completion_tokens === "number" ? usage.completion_tokens : undefined,
+  };
+}
+
+function stripJsonFences(raw: string) {
+  return raw
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/, "")
     .trim();
+}
+
+function parseDecision(raw: string): Record<string, unknown> | undefined {
+  const cleaned = stripJsonFences(raw);
   if (!cleaned) return undefined;
   try {
     return record(JSON.parse(cleaned));
   } catch {
     return { action: "reply", text: cleaned, plan: "none", method: "none" };
   }
+}
+
+type ReceiptInspection = {
+  isReceipt: boolean;
+  confidence: "high" | "low";
+  method: string | null;
+  amount: number | null;
+  currency: string | null;
+  reference: string | null;
+  date: string | null;
+  reason: string;
+};
+
+function normalizeCurrencyCode(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().toUpperCase();
+  if (!cleaned) return null;
+  if (/^(?:BS\.?|VES|VEF|BOL[IÍ]VARES?)$/.test(cleaned)) return "VES";
+  if (/^(?:USD|US\$|D[OÓ]LARES?)$/.test(cleaned)) return "USD";
+  if (/^(?:USDT)$/.test(cleaned)) return "USDT";
+  if (/^(?:MXN|PESOS?)$/.test(cleaned)) return "MXN";
+  return cleaned.slice(0, 12);
+}
+
+function parseOptionalAmount(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? raw : null;
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/[^\d.,]/g, "");
+  if (!cleaned) return null;
+  // Normaliza formatos como "4.505,63" o "4,505.63".
+  const normalized =
+    cleaned.includes(",") && cleaned.includes(".")
+      ? cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")
+        ? cleaned.replaceAll(".", "").replace(",", ".")
+        : cleaned.replaceAll(",", "")
+      : cleaned.includes(",") && /,\d{1,2}$/.test(cleaned)
+        ? cleaned.replace(",", ".")
+        : cleaned.replaceAll(",", "");
+  const value = Number(normalized);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function parseReceiptInspection(raw: string): ReceiptInspection | undefined {
+  const cleaned = stripJsonFences(raw);
+  if (!cleaned) return undefined;
+  let parsed: Record<string, unknown> | undefined;
+  try {
+    parsed = record(JSON.parse(cleaned));
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed.isReceipt !== "boolean") return undefined;
+  const confidence = parsed.confidence === "high" ? "high" : "low";
+  const method =
+    typeof parsed.method === "string" && parsed.method.trim() ? parsed.method.trim() : null;
+  const reference =
+    typeof parsed.reference === "string" && parsed.reference.trim()
+      ? parsed.reference.trim()
+      : typeof parsed.reference === "number" && Number.isFinite(parsed.reference)
+        ? String(parsed.reference)
+        : null;
+  const date = typeof parsed.date === "string" && parsed.date.trim() ? parsed.date.trim() : null;
+  const reason = typeof parsed.reason === "string" ? parsed.reason.trim() : "";
+  return {
+    isReceipt: parsed.isReceipt,
+    confidence,
+    method,
+    amount: parseOptionalAmount(parsed.amount),
+    currency: normalizeCurrencyCode(parsed.currency),
+    reference,
+    date,
+    reason,
+  };
+}
+
+function formatReceiptAmount(amount: number, currency: string | null) {
+  if (currency === "VES") return `${bolivarFormat.format(amount)} Bs.`;
+  if (currency === "USD") return `$${currencyFormat.format(amount)} USD`;
+  if (currency === "USDT") return `$${currencyFormat.format(amount)} USDT`;
+  if (currency === "MXN") return `$${currencyFormat.format(amount)} MXN`;
+  return currency ? `${currencyFormat.format(amount)} ${currency}` : currencyFormat.format(amount);
+}
+
+function formatReceiptConfirmation(
+  inspection: ReceiptInspection,
+  plan: Plan | undefined,
+  bcv: BcvRateContext,
+): string {
+  const amountText = formatReceiptAmount(inspection.amount as number, inspection.currency);
+  const details = [
+    inspection.method ? `• *Método:* ${inspection.method}` : null,
+    `• *Monto:* ${amountText}`,
+    `• *Referencia:* ${inspection.reference}`,
+    inspection.date ? `• *Fecha:* ${inspection.date}` : null,
+  ].filter(Boolean);
+
+  let bcvLine: string | undefined;
+  if (inspection.currency === "VES") {
+    if (bcv.rate) {
+      const usdEquivalent = (inspection.amount as number) / bcv.rate;
+      const planLine = plan
+        ? `Referencia del *${plans[plan].title}*: ${bcv.quotes[plan]}.`
+        : `Planes en BCV: ${plans.esencial.title} (${bcv.quotes.esencial}) / ${plans.pro.title} (${bcv.quotes.pro}).`;
+      bcvLine = `Equivalencia a tasa BCV (${rateFormat.format(bcv.rate)} Bs./USD): ~$${currencyFormat.format(usdEquivalent)} USD. ${planLine}`;
+    } else if (plan) {
+      bcvLine = `Plan en curso: *${plans[plan].title}* (${bcv.quotes[plan]}). ${bcv.note}`;
+    }
+  } else if (plan) {
+    bcvLine = `Plan en curso: *${plans[plan].title}*.`;
+  }
+
+  return [
+    "Recibí tu comprobante de pago con estos datos:",
+    ...details,
+    bcvLine,
+    "El equipo verificará la operación para activar tu cuenta y te confirmará por este chat.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function audioFormatFromMime(mimeType: string): string {
+  const base = mimeType.split(";")[0].trim().toLowerCase();
+  const map: Record<string, string> = {
+    "audio/ogg": "ogg",
+    "audio/opus": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/mp4": "m4a",
+    "audio/m4a": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/aac": "aac",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/flac": "flac",
+    "audio/webm": "webm",
+    "audio/amr": "amr",
+  };
+  return map[base] ?? "ogg";
 }
 
 function whatsappText(text: string) {
@@ -803,17 +1064,6 @@ function whatsappText(text: string) {
   return `${(cutoff > 2500 ? slice.slice(0, cutoff) : slice).trim()}…`;
 }
 
-function thinkingConfigFor(model: string, hasImage: boolean, isFallback: boolean) {
-  // Gemini 2.5 usa thinkingBudget; enviar thinkingLevel devuelve HTTP 400.
-  if (/^gemini-2\.5/.test(model)) {
-    return { thinkingBudget: hasImage ? 1024 : 0 };
-  }
-  // En respaldos priorizamos respuesta rápida (minimal en texto, low en imagen) para evitar timeouts.
-  return {
-    thinkingLevel: hasImage ? (isFallback ? "low" : "medium") : isFallback ? "minimal" : "low",
-  };
-}
-
 function parsePriceNumber(raw: string) {
   const cleaned = raw.replace(/\.$/, "").replace(/,(?=\d{3}(?:\D|$))/g, "");
   return Number(cleaned);
@@ -832,125 +1082,251 @@ function isAllowedCommercialAmount(amount: number) {
 }
 
 export function createAssistantAnswer(
-  config: ProviderConfig,
+  config: ProviderConfig = {},
   request: typeof fetch = fetch,
   logger: ProviderLogger = console,
   requestBcv: typeof fetch = fetch,
 ) {
   const getBcvRateContext = createBcvRateContext(requestBcv, logger);
-  const hideKey = (value: string) =>
-    config.apiKey ? value.replaceAll(config.apiKey, "[clave oculta]") : value;
-  const unhealthyUntil = new Map<string, number>();
-  const markUnhealthy = (model: string, ms: number) => {
-    unhealthyUntil.set(model, Date.now() + ms);
+  const defaultModels = readModelConfig(process.env);
+  const models: ModelConfig = {
+    text: config.models?.text ?? defaultModels.text,
+    textFallback: config.models?.textFallback ?? defaultModels.textFallback,
+    vision: config.models?.vision ?? defaultModels.vision,
+    visionFallback: config.models?.visionFallback ?? defaultModels.visionFallback,
+    audio: config.models?.audio ?? defaultModels.audio,
+  };
+  const siteUrl =
+    config.siteUrl?.trim() || process.env.OPENROUTER_SITE_URL?.trim() || "https://reservas-codesc.app";
+
+  const hideKey = (value: string, extraKey?: string) => {
+    let sanitized = value;
+    for (const secret of [extraKey, config.apiKey, process.env.OPENROUTER_API_KEY]) {
+      if (secret && secret.trim()) sanitized = sanitized.replaceAll(secret.trim(), "[clave oculta]");
+    }
+    return sanitized;
   };
 
-  async function requestProvider(
-    buildBody: (options: { model: string; isFallback: boolean }) => string,
-  ): Promise<string | undefined> {
-    const fallbacks = (config.fallbackModels ?? []).filter((model) => model !== config.model);
-    const now = Date.now();
-    // Sin modelos alternos se reintenta el mismo modelo una vez; con alternos priorizamos modelos sanos.
-    let attempts: { model: string; timeout: number; isFallback: boolean }[];
-    if (fallbacks.length) {
-      const configured = [config.model, ...fallbacks];
-      const healthy = configured.filter((model) => (unhealthyUntil.get(model) ?? 0) <= now);
-      const cooledDown = configured.filter((model) => (unhealthyUntil.get(model) ?? 0) > now);
-      attempts = [...healthy, ...cooledDown].map((model, index) => ({
-        model,
-        timeout: index === 0 ? 10_000 : 11_000,
-        isFallback: model !== config.model || index > 0,
-      }));
-    } else {
-      attempts = [
-        { model: config.model, timeout: 15_000, isFallback: false },
-        { model: config.model, timeout: 7_000, isFallback: false },
-      ];
-    }
-    // Acota los intentos para dejar margen al envío dentro de la concesión de la cola (40 s).
-    const deadline = Date.now() + 32_000;
-    for (const [index, { model, timeout, isFallback }] of attempts.entries()) {
-      const remaining = deadline - Date.now();
-      if (index > 0 && remaining < 3_000) break;
-      const next = attempts[index + 1];
-      let retryReason: string;
-      try {
-        const response = await request(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json", "x-goog-api-key": config.apiKey ?? "" },
-            redirect: "error",
-            signal: AbortSignal.timeout(Math.min(timeout, remaining)),
-            body: buildBody({ model, isFallback }),
-          },
-        );
-        if (response.ok) {
-          const { text: answer, diagnostics } = parseResponsePayload(await response.json());
-          unhealthyUntil.delete(model);
-          if (
-            diagnostics.modelVersion ||
-            diagnostics.finishReason ||
-            diagnostics.thoughtsTokenCount !== undefined
-          ) {
-            logger.info?.("[assistant:provider:ok]", {
-              model,
-              ...diagnostics,
-            });
-          }
-          if (model !== config.model)
-            logger.warn?.("[assistant:provider] Respuesta del modelo de respaldo.", { model });
-          return answer;
-        }
+  async function callGateway(
+    payload: Record<string, unknown>,
+    options: { tenantApiKey?: string; tenantId?: string; retryOnce?: boolean },
+  ): Promise<GatewayCompletion | undefined> {
+    const apiKey =
+      options.tenantApiKey?.trim() ||
+      config.apiKey?.trim() ||
+      process.env.OPENROUTER_API_KEY?.trim() ||
+      "";
+    const user = options.tenantId?.trim() || config.companyId || "reservas-codesc";
+    const body = JSON.stringify({ ...payload, user });
+    const maxAttempts = options.retryOnce === false ? 1 : 2;
 
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let retryReason: string | undefined;
+      try {
+        const response = await request(providerUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            "HTTP-Referer": siteUrl,
+            "X-Title": "Reservas - Codesc",
+          },
+          redirect: "error",
+          signal: AbortSignal.timeout(providerTimeoutMs),
+          body,
+        });
+        if (response.ok) {
+          return parseChatCompletion(await response.json());
+        }
         const responseBody = await response.text().catch((error: unknown) => inspect(error));
         logger.error?.("[assistant:provider]", {
-          model,
           status: response.status,
-          body: hideKey(responseBody),
+          body: hideKey(responseBody, apiKey),
         });
-        const hasDifferentNext = next !== undefined && next.model !== model;
-        if ([408, 500, 502, 503, 504].includes(response.status)) {
-          markUnhealthy(model, 60_000);
-        } else if (response.status === 429) {
-          markUnhealthy(model, 90_000);
-        } else if (response.status === 400 || response.status === 404) {
-          markUnhealthy(model, 300_000);
-        }
-        // Un 429/400/404 es específico del modelo: solo vale la pena si el siguiente intento usa otro modelo.
-        const retryable =
-          [408, 500, 502, 503, 504].includes(response.status) ||
-          ([400, 404, 429].includes(response.status) && hasDifferentNext);
-        if (!next || !retryable) return undefined;
+        const retryable = [408, 500, 502, 503, 504].includes(response.status);
+        if (!retryable || attempt >= maxAttempts) return undefined;
         retryReason = `http_${response.status}`;
       } catch (error) {
         const isTemp = isTemporaryTransportError(error);
-        const isOutputLimit = error instanceof OutputLimitError;
-        if (isTemp) markUnhealthy(model, 60_000);
-        if (!next || (!isTemp && !(isOutputLimit && next.model !== model))) {
-          if (error instanceof Error) {
-            Object.assign(error, { model });
-          }
+        if (!isTemp || attempt >= maxAttempts) {
           throw error;
         }
-        retryReason = isOutputLimit
-          ? "output_limit"
-          : isProviderTimeout(error)
-            ? "timeout"
-            : "transport";
+        retryReason = isProviderTimeout(error) ? "timeout" : "transport";
       }
       logger.warn?.("[assistant:provider] Reintento por fallo temporal.", {
-        model,
         reason: retryReason,
-        ...(next.model !== model ? { nextModel: next.model } : {}),
       });
-      if (next.model === model && retryReason !== "timeout")
-        await new Promise((resolve) => setTimeout(resolve, 800));
+      if (retryReason !== "timeout") {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
     }
     return undefined;
   }
 
-  return async ({ text, knowledge = [], recent = [], loadImage }: Context): Promise<Result> => {
+  type ReceiptAnalysis =
+    | { kind: "receipt"; tier: 1 | 2; inspection: ReceiptInspection; model?: string }
+    | { kind: "blurry" }
+    | { kind: "not_receipt" }
+    | { kind: "failed" };
+
+  async function analyzeReceiptImage(
+    image: Image,
+    caption: string,
+    callOpts: { tenantApiKey?: string; tenantId?: string },
+  ): Promise<ReceiptAnalysis> {
+    const dataUrl = `data:${image.mimeType};base64,${image.data}`;
+    const userPrompt =
+      caption && caption !== unidentifiedAttachment && caption !== receiptAttachment
+        ? `Analiza esta imagen. Texto que acompaña a la imagen: ${redact(caption)}`
+        : "Analiza esta imagen y determina si corresponde a un comprobante de pago.";
+    const messages: ChatMessage[] = [
+      { role: "system", content: receiptReadingPrompt },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: userPrompt },
+          { type: "image_url", image_url: { url: dataUrl } },
+        ],
+      },
+    ];
+
+    const logTier = (tier: 1 | 2, completion: GatewayCompletion) => {
+      const logFn = logger.log ?? logger.info ?? console.log;
+      logFn("[assistant:vision]", {
+        tier,
+        model: completion.model,
+        finish_reason: completion.finishReason,
+        prompt_tokens: completion.promptTokens,
+        completion_tokens: completion.completionTokens,
+      });
+    };
+
+    // Nivel 1: filtro económico con el modelo principal de texto.
+    let tier1: ReceiptInspection | undefined;
+    try {
+      const res1 = await callGateway(
+        {
+          model: models.text,
+          temperature: 0.1,
+          max_tokens: 600,
+          response_format: { type: "json_object" },
+          messages,
+        },
+        { ...callOpts, retryOnce: false },
+      );
+      if (res1) {
+        logTier(1, res1);
+        tier1 = parseReceiptInspection(res1.text);
+        if (
+          tier1 &&
+          tier1.isReceipt &&
+          tier1.confidence === "high" &&
+          tier1.amount !== null &&
+          tier1.reference !== null
+        ) {
+          return { kind: "receipt", tier: 1, inspection: tier1, model: res1.model };
+        }
+        if (tier1 && !tier1.isReceipt && tier1.confidence === "high") {
+          return { kind: "not_receipt" };
+        }
+      }
+    } catch (error) {
+      logger.error?.("[assistant:vision:tier1]", hideKey(inspect(error), callOpts.tenantApiKey));
+    }
+
+    // Nivel 2: escalado automático cuando la confianza es baja o faltan monto/referencia.
+    try {
+      const res2 = await callGateway(
+        {
+          models: [models.vision, models.visionFallback],
+          temperature: 0.15,
+          max_tokens: 1500,
+          response_format: { type: "json_object" },
+          messages,
+        },
+        { ...callOpts, retryOnce: false },
+      );
+      if (!res2) return { kind: "failed" };
+      logTier(2, res2);
+      const tier2 = parseReceiptInspection(res2.text);
+      if (!tier2) return { kind: "failed" };
+      if (tier2.isReceipt) {
+        if (tier2.amount !== null && tier2.reference !== null) {
+          return { kind: "receipt", tier: 2, inspection: tier2, model: res2.model };
+        }
+        return { kind: "blurry" };
+      }
+      return { kind: "not_receipt" };
+    } catch (error) {
+      logger.error?.("[assistant:vision:tier2]", hideKey(inspect(error), callOpts.tenantApiKey));
+      return { kind: "failed" };
+    }
+  }
+
+  async function transcribeAudio(
+    audio: Audio,
+    callOpts: { tenantApiKey?: string; tenantId?: string },
+  ): Promise<string | null> {
+    const format = audioFormatFromMime(audio.mimeType);
+    const completion = await callGateway(
+      {
+        model: models.audio,
+        temperature: 0,
+        max_tokens: 600,
+        messages: [
+          { role: "system", content: transcriptionPrompt },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Transcribe fielmente esta nota de voz al español:" },
+              { type: "input_audio", input_audio: { data: audio.data, format } },
+            ],
+          },
+        ],
+      },
+      { ...callOpts, retryOnce: false },
+    );
+    if (!completion) return null;
+    const cleaned = completion.text.trim().replace(/^["«“]+|["»”]+$/g, "").trim();
+    if (!cleaned || /^\[?inaudible\]?$/i.test(cleaned)) return null;
+    return cleaned.slice(0, 4000);
+  }
+
+  return async ({
+    text: rawText,
+    knowledge = [],
+    recent = [],
+    loadImage,
+    loadAudio,
+    tenantApiKey,
+    tenantId,
+  }: Context): Promise<Result> => {
+    const callOpts = { tenantApiKey, tenantId };
+    let text = rawText;
+    let transcript: string | undefined;
+
+    if (loadAudio) {
+      let audio: Audio;
+      try {
+        audio = await loadAudio();
+      } catch (error) {
+        logger.error?.("[assistant:audio]", hideKey(inspect(error), tenantApiKey));
+        return { text: voiceNoteRetry };
+      }
+      try {
+        const transcribed = await transcribeAudio(audio, callOpts);
+        if (!transcribed) return { text: voiceNoteRetry };
+        text = transcribed;
+        transcript = `${voiceNotePrefix}${transcribed}`;
+      } catch (error) {
+        logger.error?.("[assistant:audio:transcribe]", hideKey(inspect(error), tenantApiKey));
+        return { text: voiceNoteRetry };
+      }
+    }
+
+    const withTranscript = (result: Result): Result =>
+      transcript ? { ...result, transcript } : result;
+
     const state = paymentState(recent, knowledge);
     const receiptSent =
       receiptMessage.test(text) && !/^\s*[¿?]?\s*(?:c[oó]mo|d[oó]nde|puedo|debo)\b/i.test(text);
@@ -964,7 +1340,7 @@ export function createAssistantAnswer(
       reason: "requested",
     };
     if (isReceiptSubmission && !loadImage) {
-      return receiptFallback;
+      return withTranscript(receiptFallback);
     }
     const support = explicitSupport.exec(text);
     const wantsSupport =
@@ -972,26 +1348,26 @@ export function createAssistantAnswer(
       !/\bno(?: (?:quiero|necesito|deseo|puedo))?\s*$/i.test(text.slice(0, support.index));
     const wantsQuote =
       customQuote.test(text) && !/^\s*[¿?]?\s*(?:no|qu[eé] (?:es|significa))\b/i.test(text);
-    if (wantsSupport || wantsQuote) return { text: handoff, reason: "requested" };
+    if (wantsSupport || wantsQuote) return withTranscript({ text: handoff, reason: "requested" });
     const words = normalize(text);
     if (!loadImage) {
       const sum = integerSum(text);
-      if (sum) return { text: sum };
+      if (sum) return withTranscript({ text: sum });
       if (/^(?:hola )?(?:como (?:estas|esta|estan|va|te va)|que tal)(?: hoy)?$/.test(words))
-        return { text: "¡Bien, gracias por preguntar! ¿Y tú?" };
+        return withTranscript({ text: "¡Bien, gracias por preguntar! ¿Y tú?" });
       if (
         /^(?:que (?:servicios )?(?:venden|ofrecen)|que servicios tienen|cuales son sus servicios)$/.test(
           words,
         )
       ) {
-        return {
+        return withTranscript({
           text: [
             "Ofrecemos un sistema de reservas en línea con avisos por WhatsApp.",
             `• *${plans.esencial.title}* ($${plans.esencial.price} MXN/mes). Agenda, confirmaciones y recordatorios.`,
             `• *${plans.pro.title}* ($${plans.pro.price} MXN/mes). Incluye lo anterior y un asistente para tu WhatsApp.`,
             "La instalación es gratuita en ambos planes.",
           ].join("\n"),
-        };
+        });
       }
     }
     const namedPlan = planMentioned(words);
@@ -1002,11 +1378,11 @@ export function createAssistantAnswer(
       )
     ) {
       const plan = namedPlan ?? state.plan;
-      return {
+      return withTranscript({
         text: plan
           ? `El *${plans[plan].title}* se cobra por mes. Cada pago cubre un mes de servicio.`
           : "Los planes *Esencial* y *Pro* se cobran por mes. Cada pago cubre un mes de servicio.",
-      };
+      });
     }
     const binanceSelected = state.method === "pago_binance";
     const binanceDetails =
@@ -1016,14 +1392,18 @@ export function createAssistantAnswer(
           words,
         ));
     if (binanceDetails) {
-      return binanceReply(namedPlan ?? state.plan, true, {
-        ...state,
-        plan: namedPlan ?? state.plan,
-      });
+      return withTranscript(
+        binanceReply(namedPlan ?? state.plan, true, {
+          ...state,
+          plan: namedPlan ?? state.plan,
+        }),
+      );
     }
     const fixedQuote = asksForBinanceAmount(words, state.method);
     if (fixedQuote) {
-      return binanceReply(namedPlan ?? state.plan, binanceSelected && !state.delivered, state);
+      return withTranscript(
+        binanceReply(namedPlan ?? state.plan, binanceSelected && !state.delivered, state),
+      );
     }
     const mobileMentioned = /\b(?:pago movil|banesco)\b/.test(words);
     const mobileOnly =
@@ -1031,12 +1411,14 @@ export function createAssistantAnswer(
       !/\b(?:transferencia|transferencias|clabe|spei|banorte|pay ?pal|binance)\b/.test(words);
     const amountRequested = asksForBcvAmount(words);
     if (!loadImage && mobileOnly && wantsMobileDetails(words)) {
-      return paymentReply(
-        "send_details",
-        { method: "pago_movil_ve", plan: namedPlan },
-        state,
-        knowledge,
-        getBcvRateContext,
+      return withTranscript(
+        await paymentReply(
+          "send_details",
+          { method: "pago_movil_ve", plan: namedPlan },
+          state,
+          knowledge,
+          getBcvRateContext,
+        ),
       );
     }
     const mobileAvailability =
@@ -1045,23 +1427,25 @@ export function createAssistantAnswer(
     if (!loadImage && (amountRequested || mobileAvailability)) {
       const lines = bcvQuoteLines(await getBcvRateContext(), namedPlan ?? state.plan);
       if (mobileAvailability) lines[0] = `Sí, aceptamos Pago Móvil. ${lines[0]}`;
-      return { text: [...lines, receiptRequest].join("\n") };
+      return withTranscript({ text: [...lines, receiptRequest].join("\n") });
     }
     if (!loadImage && state.method) {
       const plan = selectedPlan(words);
       const agrees = /^(?:listo|si|de acuerdo)$/.test(words) && waitingForReceipt;
       if (plan || (state.delivered && (words === "quiero pagar" || agrees)))
-        return paymentReply("continue_payment", { plan }, state, knowledge, getBcvRateContext);
+        return withTranscript(
+          await paymentReply("continue_payment", { plan }, state, knowledge, getBcvRateContext),
+        );
     }
     if (
       !loadImage &&
       /^(?:hola(?: buen\w+ (?:dias|tardes|noches))?|buen\w+ (?:dias|tardes|noches))$/.test(words)
     )
-      return { text: greeting };
+      return withTranscript({ text: greeting });
     if (!loadImage && text === unidentifiedAttachment)
-      return {
+      return withTranscript({
         text: "Si es tu comprobante de pago, envíalo por este chat con una nota que diga «comprobante» para que el equipo lo revise.",
-      };
+      });
 
     const catalog = [
       `${plans.esencial.title}: $${plans.esencial.price} MXN/mes. ${planFeatures.esencial}`,
@@ -1072,7 +1456,7 @@ export function createAssistantAnswer(
       !loadImage &&
       /^(?:(?:que|cuales son los) precios(?: tienen)?|precios|tarifas)$/.test(words)
     )
-      return { text: catalog.join("\n\n") };
+      return withTranscript({ text: catalog.join("\n\n") });
 
     const facts = [
       ...catalog,
@@ -1091,90 +1475,124 @@ export function createAssistantAnswer(
         )
         .map(({ title, content }) => `${title ?? ""}: ${content ?? ""}`),
     ];
+
     let image: Image | undefined;
     if (loadImage) {
       try {
         image = await loadImage();
       } catch (error) {
-        logger.error?.("[assistant:media]", hideKey(inspect(error)));
-        if (isReceiptSubmission) return receiptFallback;
+        logger.error?.("[assistant:media]", hideKey(inspect(error), tenantApiKey));
+        if (isReceiptSubmission) return withTranscript(receiptFallback);
         if (text === unidentifiedAttachment)
-          return {
+          return withTranscript({
             text: "No pude abrir la imagen. Envíala de nuevo o dime qué necesitas revisar.",
-          };
+          });
       }
     }
+
+    // Lectura escalonada de comprobantes en 2 niveles cuando llega una imagen.
+    if (image) {
+      const analysis = await analyzeReceiptImage(image, text, callOpts);
+      if (analysis.kind === "receipt") {
+        const bcv = await getBcvRateContext(analysis.inspection.currency === "VES");
+        const activePlan = namedPlan ?? state.plan;
+        const confirmation = formatReceiptConfirmation(analysis.inspection, activePlan, bcv);
+        return withTranscript({
+          text: confirmation,
+          reason: "requested",
+          receipt: {
+            tier: analysis.tier,
+            method: analysis.inspection.method,
+            amount: analysis.inspection.amount as number,
+            currency: analysis.inspection.currency,
+            reference: analysis.inspection.reference as string,
+            date: analysis.inspection.date,
+            plan: activePlan,
+            model: analysis.model,
+          },
+        });
+      }
+      if (analysis.kind === "blurry") {
+        return withTranscript({ text: blurryReceipt });
+      }
+      if (analysis.kind === "failed" && isReceiptSubmission) {
+        return withTranscript(receiptFallback);
+      }
+    }
+
     const allowedActions = fallbackPaymentActions(
       words,
       amountRequested || mobileAvailability,
       Boolean(image),
     );
-    const fallback = () =>
-      isReceiptSubmission
-        ? Promise.resolve(receiptFallback)
-        : providerFallback(words, recent, knowledge, state, allowedActions, getBcvRateContext);
+    const fallback = async () =>
+      withTranscript(
+        isReceiptSubmission
+          ? receiptFallback
+          : await providerFallback(
+              words,
+              recent,
+              knowledge,
+              state,
+              allowedActions,
+              getBcvRateContext,
+            ),
+      );
     const hasPaymentAction = allowedActions.some(
       (action) => action !== "reply" && action !== "receipt_received",
     );
-    const bcvContext = getBcvRateContext(
-      amountRequested ||
-        mobileMentioned ||
-        (Boolean(image) &&
-          isReceiptSubmission &&
-          (!state.method || state.method === "pago_movil_ve")),
-    );
+    const bcvContext = getBcvRateContext(amountRequested || mobileMentioned);
     try {
       const rate = await bcvContext;
+      const schemaContract = `Devuelve únicamente un objeto JSON con las claves "action" (una de: ${allowedActions.join(", ")}), "text" (string), "plan" (una de: none, ${Object.keys(plans).join(", ")}) y "method" (una de: none, ${paymentDetailKeys.join(", ")}).`;
       const systemText = [
         ...rules,
+        schemaContract,
         "Ficha aprobada:",
         ...facts,
         "Referencia de cobro para Pago Móvil:",
         ...bcvQuoteLines(rate),
         ...(hasPaymentAction ? [`Estado del cobro: ${JSON.stringify(state)}`] : []),
       ].join("\n");
-      const contents = contentsFor(text, recent, image);
-      const response = await requestProvider(({ model, isFallback }) =>
-        JSON.stringify({
-          systemInstruction: { parts: [{ text: systemText }] },
-          contents,
-          generationConfig: {
-            temperature: 0.4,
-            maxOutputTokens: 1500,
-            thinkingConfig: thinkingConfigFor(model, Boolean(image), isFallback),
-            responseMimeType: "application/json",
-            responseJsonSchema: {
-              type: "object",
-              required: ["action", "text", "plan", "method"],
-              properties: {
-                action: { type: "string", enum: allowedActions },
-                text: { type: "string" },
-                plan: { type: "string", enum: ["none", ...Object.keys(plans)] },
-                method: { type: "string", enum: ["none", ...paymentDetailKeys] },
-              },
-            },
-          },
-        }),
+      const messages = chatMessagesFor(systemText, text, recent, image);
+      const completion = await callGateway(
+        {
+          models: [models.text, models.textFallback],
+          temperature: 0.4,
+          max_tokens: 1200,
+          response_format: { type: "json_object" },
+          messages,
+        },
+        callOpts,
       );
-      if (response === undefined) return await fallback();
-      const decision = parseDecision(response);
+      if (!completion) return await fallback();
+      logger.info?.("[assistant:provider:ok]", {
+        model: completion.model,
+        finish_reason: completion.finishReason,
+        prompt_tokens: completion.promptTokens,
+        completion_tokens: completion.completionTokens,
+      });
+      const decision = parseDecision(completion.text);
       const action = decision?.action;
-      if (!allowedActions.some((allowed) => allowed === action)) return { text: unknown };
+      if (!allowedActions.some((allowed) => allowed === action))
+        return withTranscript({ text: unknown });
       if (action === "quote_bcv") {
         const plan = isPlan(decision?.plan) ? decision.plan : state.plan;
-        return {
+        return withTranscript({
           text: [...bcvQuoteLines(await getBcvRateContext(), plan), receiptRequest].join("\n"),
-        };
+        });
       }
       if (
         decision &&
         (action === "start_payment" || action === "send_details" || action === "continue_payment")
       )
-        return paymentReply(action, decision, state, knowledge, getBcvRateContext);
+        return withTranscript(
+          await paymentReply(action, decision, state, knowledge, getBcvRateContext),
+        );
       if (action === "receipt_received") {
         const answer = typeof decision?.text === "string" ? whatsappText(decision.text) : "";
-        if (!answer || copiesInstructions(answer)) return receiptFallback;
-        return { text: answer, reason: "requested" };
+        if (!answer || copiesInstructions(answer)) return withTranscript(receiptFallback);
+        return withTranscript({ text: answer, reason: "requested" });
       }
       if (!decision || action !== "reply" || typeof decision.text !== "string")
         throw new Error("La respuesta no coincide con el formato comercial esperado.");
@@ -1183,18 +1601,18 @@ export function createAssistantAnswer(
       if (!answer) return await fallback();
       if (copiesInstructions(answer)) {
         logger.warn?.("[assistant:provider]", {
-          model: config.model,
+          model: completion.model ?? models.text,
           reason: "internal_instructions",
         });
-        return { text: unknown };
+        return withTranscript({ text: unknown });
       }
       const currencyAmount =
         /\d[\d.,]*\s*\*?(?:USD|VES|Bs\.?|dólares|bolívares)\b|\b(?:USD|VES|Bs\.?)\s*\*?\s*\d/i;
       if (amountRequested && currencyAmount.test(answer)) {
         const plan = namedPlan ?? state.plan;
-        return {
+        return withTranscript({
           text: [...bcvQuoteLines(await getBcvRateContext(), plan), receiptRequest].join("\n"),
-        };
+        });
       }
       // Valida precios MXN únicamente cuando la respuesta habla de nuestros planes, sin bloquear temas generales.
       const mentionsBusinessPlans =
@@ -1212,17 +1630,12 @@ export function createAssistantAnswer(
         mxnPrices.some((match) => !isAllowedCommercialAmount(parsePriceNumber(match[1] ?? match[2])))
       )
         throw new Error("La respuesta no cumple el formato o los importes comerciales.");
-      return { text: answer };
+      return withTranscript({ text: answer });
     } catch (error) {
-      const failedModel =
-        error instanceof Error && "model" in error && typeof error.model === "string"
-          ? error.model
-          : config.model;
       logger.error?.("[assistant:provider]", {
-        model: failedModel,
         ...(error instanceof OutputLimitError ? { reason: "output_limit" } : {}),
         ...(isProviderTimeout(error) ? { reason: "timeout" } : {}),
-        error: hideKey(inspect(error)),
+        error: hideKey(inspect(error), tenantApiKey),
       });
       return await fallback();
     }

@@ -11,7 +11,8 @@
     "start": "node --use-system-ca server.js",
     "dev": "node --use-system-ca --watch server.js",
     "test": "node --test test/*.test.js",
-    "check": "node --check server.js"
+    "typecheck": "tsc --noEmit",
+    "check": "node --check server.js && npm run typecheck"
   },
   "dependencies": {
     "@vercel/functions": "^3.11.3",
@@ -22,6 +23,8 @@
     "pg": "^8.23.1"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.5.11"
+    "@electric-sql/pglite": "^0.5.11",
+    "@types/node": "^24.19.5",
+    "typescript": "^5.9.3"
   }
 }

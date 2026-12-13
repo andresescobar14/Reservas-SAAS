@@ -15,8 +15,10 @@ const {
   createAssistantAnswer,
   sendTypingIndicator,
   loadAssistantImage,
+  loadAssistantAudio,
   startAssistantWorker,
 } = require("./reservation-assistant");
+const { readDailyReportConfig, createDailyReportService } = require("./src/services/daily-report.mts");
 const { createPublicBooking, installPublicBookingRoutes } = require("./public-booking");
 const {
   createNativeAutomation,
@@ -55,6 +57,7 @@ function readConfig(env = process.env) {
     production: env.NODE_ENV === "production",
     dbMode: env.DB_MODE || "postgres",
     assistant: readAssistantConfig(env),
+    dailyReport: readDailyReportConfig(env),
     databaseUrl: env.DATABASE_URL,
     pgCA: env.PG_CA_CERT,
     pgPoolMax: env.PG_POOL_MAX,
@@ -818,6 +821,7 @@ function createPostgresDb(config, poolOverride) {
     async close() {
       await pool.end();
     },
+    query: (sql, params) => pool.query(sql, params),
   };
   db.onboarding = createPostgresOnboarding(pool, tx);
   db.publicBooking = createPublicBooking({ pool });
@@ -2594,6 +2598,34 @@ function createApp({
       next(error);
     }
   });
+  app.post("/admin/send-daily-report", async (req, res, next) => {
+    try {
+      const secret = config.dailyReport?.adminSecret || "";
+      if (secret.length < 32 || !equalSecret(req.get("Authorization"), `Bearer ${secret}`))
+        fail(401, "UNAUTHORIZED", "Credencial administrativa inválida.");
+      if (!db.query)
+        fail(503, "SERVICE_UNAVAILABLE", "El reporte diario requiere base de datos PostgreSQL.");
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const companyId = typeof body.companyId === "string" ? body.companyId.trim() : undefined;
+      if (companyId && !UUID.test(companyId))
+        fail(400, "INVALID_COMPANY", "companyId debe ser un UUID válido.");
+      const force = body.force !== false;
+      const reportService = createDailyReportService({
+        pool: { query: db.query },
+        config: {
+          ...config,
+          dailyReport: config.dailyReport || readDailyReportConfig({}),
+        },
+        http,
+        decryptToken,
+        logger,
+      });
+      const results = await reportService.runTick({ companyId, force });
+      res.status(200).json({ ok: true, results });
+    } catch (error) {
+      next(error);
+    }
+  });
   app.use((_req, _res, next) => next(new HttpError(404, "NOT_FOUND", "Ruta no encontrada.")));
   app.use((error, _req, res, _next) => {
     if (res.headersSent) return;
@@ -2686,6 +2718,9 @@ async function startServer() {
           sendTypingIndicator({ config, http: axios, decryptToken, job, recipient }),
         loadImage: (job, recipient, mediaId) =>
           loadAssistantImage({ config, http: axios, decryptToken, job, recipient, mediaId }),
+        loadAudio: (job, recipient, mediaId) =>
+          loadAssistantAudio({ config, http: axios, decryptToken, job, recipient, mediaId }),
+        decryptTenantKey: (ciphertext) => decryptToken(ciphertext, config.encryptionKey),
         send: (reserved, text) =>
           sendChatReply({
             db,
@@ -2708,6 +2743,15 @@ async function startServer() {
         deliver: (input, ownerId) => deliverReminder({ config, db, http: axios }, input, ownerId),
       })
     : async () => {};
+  const stopDailyReport = db.query
+    ? createDailyReportService({
+        pool: { query: db.query },
+        config,
+        http: axios,
+        decryptToken,
+        logger: console,
+      }).startScheduler()
+    : async () => {};
   let stopping = false;
   async function shutdown() {
     if (stopping) return;
@@ -2719,6 +2763,7 @@ async function startServer() {
       stopWorker(),
       assistantWorker?.stop(),
       stopAutomation(),
+      stopDailyReport(),
     ]);
     await db.close();
     clearTimeout(timeout);
