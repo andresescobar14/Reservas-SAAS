@@ -839,6 +839,15 @@ test("Binance contesta con tarifas fijas aunque fallen los proveedores y recuper
   const legacyQuote = await answer({ text: "Cuánto es", recent: legacy });
   assert.match(legacyQuote.text, /\$599 MXN \/ \$30 USDT/);
   assert.doesNotMatch(legacyQuote.text, /BCV|\$45 USDT|Binance ID|no pude consultar/);
+
+  // Regresión: "Si me envías los datos" y "No me los has enviado" tras mencionar Binance entregan el ID oficial al instante.
+  const promisedBinance = [
+    { role: "model", text: "Te envío los datos de pago de Binance para el Plan Pro." },
+  ];
+  for (const followUp of ["Si me envías los datos", "No me los has enviado"]) {
+    const resent = await answer({ text: followUp, recent: promisedBinance });
+    assert.match(resent.text, /^Datos de pago de Reservas - Codesc\nBinance ID: 516102184\n/, followUp);
+  }
   assert.equal(request.mock.callCount(), 0);
 });
 

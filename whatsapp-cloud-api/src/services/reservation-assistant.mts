@@ -606,11 +606,26 @@ function wantsMobileDetails(words: string) {
   );
 }
 
+function asksToResendDetails(words: string) {
+  return (
+    /^(?:si )?(?:(?:me (?:pasas?|envias?|mandas?|das?)|pasame|enviame|mandame|dame|comparte|vuelveme a (?:enviar|mandar|pasar)) )?(?:los )?(?:datos|cuenta|id|enlace)(?: de pago)?$/.test(
+      words,
+    ) ||
+    /\b(?:no me (?:los )?(?:has enviado|enviaste|mandaste|pasaste|llegaron|llego)|no (?:los )?(?:veo|recibi|tengo|aparecen|enviaste|mandaste)|enviamelos|pasamelos|mandamelos)\b/.test(
+      words,
+    )
+  );
+}
+
 // Intención de cobro usada tanto para habilitar acciones del modelo como en el respaldo sin IA.
 function fallbackPaymentActions(words: string, asksForAmount: boolean, hasImage = false) {
   const allowed: Action[] = ["reply"];
   if (hasImage) allowed.push("receipt_received");
   if (asksForAmount) allowed.push("quote_bcv");
+  if (asksToResendDetails(words)) {
+    allowed.push("send_details");
+    return allowed;
+  }
   if (/\b(?:no|nunca|sin)\b/.test(words)) return allowed;
   const paymentIntent =
     /\b(?:(?:quiero|quisiera|deseo|necesito|voy a|me gustaria|podria) (?:pagar|contratar|activar(?: el plan)?|comprar)|(?:como|donde) (?:puedo |debo |se puede )?pagar)\b/.test(
@@ -1390,19 +1405,29 @@ export function createAssistantAnswer(
           : "Los planes *Esencial* y *Pro* se cobran por mes. Cada pago cubre un mes de servicio.",
       });
     }
-    const binanceSelected = state.method === "pago_binance";
-    const binanceDetails =
-      wantsBinanceDetails(words) ||
-      (binanceSelected &&
-        /^(?:si )?(?:(?:me pasa|pasame|enviame|mandame|dame|comparte) )?(?:los )?datos(?: de pago)?$/.test(
-          words,
-        ));
+    const lastModelText = recent.findLast(({ role }) => role === "model")?.text ?? "";
+    const recentMethods = methodsMentioned(normalize(lastModelText));
+    const activeMethod = state.method ?? (recentMethods.length === 1 ? recentMethods[0] : undefined);
+    const binanceSelected = activeMethod === "pago_binance";
+    const wantsResend = !loadImage && asksToResendDetails(words);
+    const binanceDetails = wantsBinanceDetails(words) || (binanceSelected && wantsResend);
     if (binanceDetails) {
       return withTranscript(
         binanceReply(namedPlan ?? state.plan, true, {
           ...state,
           plan: namedPlan ?? state.plan,
         }),
+      );
+    }
+    if (wantsResend && activeMethod) {
+      return withTranscript(
+        await paymentReply(
+          "send_details",
+          { method: activeMethod, plan: namedPlan ?? state.plan },
+          state,
+          knowledge,
+          getBcvRateContext,
+        ),
       );
     }
     const fixedQuote = asksForBinanceAmount(words, state.method);
@@ -1550,7 +1575,7 @@ export function createAssistantAnswer(
     const bcvContext = getBcvRateContext(amountRequested || mobileMentioned);
     try {
       const rate = await bcvContext;
-      const schemaContract = `Devuelve únicamente un objeto JSON con las claves "action" (una de: ${allowedActions.join(", ")}), "text" (string), "plan" (una de: none, ${Object.keys(plans).join(", ")}) y "method" (una de: none, ${paymentDetailKeys.join(", ")}).`;
+      const schemaContract = `Devuelve únicamente un objeto JSON con las claves "action" (una de: ${allowedActions.join(", ")}), "text" (string), "plan" (una de: none, ${Object.keys(plans).join(", ")}) y "method" (una de: none, ${paymentDetailKeys.join(", ")}). Nunca digas que ya enviaste datos de pago ni que no tienes el ID/cuenta: si el cliente elige una vía o pide los datos, usa action "send_details" con el method correspondiente y text vacío.`;
       const systemText = [
         ...rules,
         schemaContract,
