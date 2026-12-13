@@ -284,7 +284,7 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
       await pool.query(
         `with finished as (
            update whatsapp_cloud.whatsapp_chat_history
-           set state=$3,lease_id=null,lease_until=null,content=coalesce($5,content)
+           set state=$3,lease_id=null,lease_until=null
            where id=$1 and lease_id=$2 and state in ('generating','sending')
            returning id,company_id,phone_id,conversation_id,phone_number
          ), remembered as (
@@ -300,8 +300,20 @@ function createAssistantStore({ pool, scope, encrypt, decrypt, logger = console 
          update whatsapp_cloud.chat_messages m set delivery='unknown'
          from finished f where $3='unknown' and m.company_id=f.company_id
            and m.idempotency_key=f.id and m.delivery='sending'`,
-        [job.id, job.lease_id, state, modelPayload, userTranscript],
+        [job.id, job.lease_id, state, modelPayload],
       );
+      if (userTranscript) {
+        try {
+          await pool.query(
+            `update whatsapp_cloud.whatsapp_chat_history set content=$2 where id=$1`,
+            [job.id, userTranscript],
+          );
+        } catch (error) {
+          logger.warn?.("[assistant:transcript] No se pudo actualizar el texto de la nota de voz.", {
+            code: error?.code,
+          });
+        }
+      }
     },
 
     async defer(job) {

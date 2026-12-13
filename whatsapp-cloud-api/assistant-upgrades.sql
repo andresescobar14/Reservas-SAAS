@@ -51,6 +51,7 @@ revoke all on whatsapp_cloud.payment_receipts, whatsapp_cloud.daily_report_runs
 
 grant select, insert, update on whatsapp_cloud.payment_receipts, whatsapp_cloud.daily_report_runs
   to reserva_whatsapp;
+grant update(content) on whatsapp_cloud.whatsapp_chat_history to reserva_whatsapp;
 
 drop policy if exists assistant_receipts_runtime on whatsapp_cloud.payment_receipts;
 create policy assistant_receipts_runtime on whatsapp_cloud.payment_receipts
