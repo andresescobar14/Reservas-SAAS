@@ -608,7 +608,10 @@ function wantsMobileDetails(words: string) {
 
 function asksToResendDetails(words: string) {
   return (
-    /^(?:si )?(?:(?:me (?:pasas?|envias?|mandas?|das?)|pasame|enviame|mandame|dame|comparte|vuelveme a (?:enviar|mandar|pasar)) )?(?:los )?(?:datos|cuenta|id|enlace)(?: de pago)?$/.test(
+    /^(?:(?:si|ok|dale|bueno|porfa(?:vor)?)\s+)?(?:(?:me (?:pasas?|envias?|mandas?|das?)|pasame|enviame|mandame|dame|comparte|vuelveme a (?:enviar|mandar|pasar)) )?(?:los )?(?:datos|cuenta|id|enlace)(?: de pago)?$/.test(
+      words,
+    ) ||
+    /^(?:(?:si|ok|dale|bueno|porfa(?:vor)?)\s+)?(?:pasal[oa]s?|pasamel[oa]s?|envial[oa]s?|enviamel[oa]s?|mandal[oa]s?|mandamel[oa]s?|damel[oa]s?|compartel[oa]s?|compartemel[oa]s?)(?:\s+porfa(?:vor)?)?$/.test(
       words,
     ) ||
     /\b(?:no me (?:los )?(?:has enviado|enviaste|mandaste|pasaste|llegaron|llego)|no (?:los )?(?:veo|recibi|tengo|aparecen|enviaste|mandaste)|enviamelos|pasamelos|mandamelos)\b/.test(
