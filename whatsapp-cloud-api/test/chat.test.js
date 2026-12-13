@@ -804,6 +804,25 @@ test("la ficha conserva el texto de Supabase y El Esencial confirma el importe",
     assert.match(result.text, /envía la captura del comprobante por este mismo chat/);
     assert.equal(result.reason, undefined);
   }
+  // Regresión: "Tienen pago móvil", "Pásalo" tras mencionar Pago Móvil (aunque antes hubiera Binance) y "El pago móvil pásalo".
+  const avail = await answer({ text: "Tienen pago móvil", knowledge });
+  assert.match(avail.text, /^Sí, aceptamos Pago Móvil\./);
+  assert.match(avail.text, /Tasa BCV/);
+
+  const switched = await answer({
+    text: "Pásalo",
+    knowledge,
+    recent: [
+      { role: "model", text: "Datos Binance", payment: { plan: "pro", method: "pago_binance", delivered: true } },
+      { role: "user", text: "Tienen pago móvil" },
+      { role: "model", text: "Sí, aceptamos Pago Móvil (Venezuela, Banesco)." },
+    ],
+  });
+  assert.ok(switched.text.startsWith(`Datos de pago de Reservas - Codesc\n${content}\n`));
+  assert.doesNotMatch(switched.text, /Binance/);
+
+  const explicitMobile = await answer({ text: "El pago móvil pásalo", knowledge });
+  assert.ok(explicitMobile.text.startsWith(`Datos de pago de Reservas - Codesc\n${content}\n`));
   assert.equal(requests, 0);
 });
 

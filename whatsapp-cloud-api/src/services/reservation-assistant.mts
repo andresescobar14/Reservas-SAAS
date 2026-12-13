@@ -541,7 +541,9 @@ function wantsBinanceDetails(words: string) {
   return (
     /^(?:(?:por|con) )?binance(?: (?:para )?(?:el )?(?:plan )?(?:esencial|pro))?$/.test(words) ||
     /\b(?:pagar(?:ia|e)?|pago)\b.*\b(?:por|con|via|mediante|en) (?:binance|usdt)\b/.test(words) ||
-    /\b(?:id|datos)\b/.test(words) ||
+    /\b(?:id|datos|pasal[oa]s?|pasamel[oa]s?|envial[oa]s?|enviamel[oa]s?|mandal[oa]s?|mandamel[oa]s?|damel[oa]s?|compartel[oa]s?)\b/.test(
+      words,
+    ) ||
     /\b(?:pasame|enviame|mandame|dame|comparte|me (?:pasas|pasa|envias|mandas|das|compartes|puedes pasar)) (?:el )?binance\b/.test(
       words,
     )
@@ -599,7 +601,7 @@ function wantsMobileDetails(words: string) {
         words,
       ) ||
       (/\b(?:pago movil|banesco)\b/.test(words) &&
-        /\b(?:pasame|enviame|dame|mandame|datos (?:de|del|para)|como puedo pagar)\b/.test(
+        /\b(?:pasame|enviame|dame|mandame|comparte|pasal[oa]s?|pasamel[oa]s?|envial[oa]s?|enviamel[oa]s?|mandal[oa]s?|mandamel[oa]s?|damel[oa]s?|compartel[oa]s?|me (?:pasas?|envias?|mandas?|das?)|datos(?: (?:de|del|para))?|cuenta|numero|cedula|telefono|como puedo pagar)\b/.test(
           words,
         ))) &&
     !/\b(?:no|nunca|sin)\b/.test(words)
@@ -636,7 +638,7 @@ function fallbackPaymentActions(words: string, asksForAmount: boolean, hasImage 
     );
   if (paymentIntent || selectedPlan(words)) allowed.push("start_payment", "continue_payment");
   const asksForDetails =
-    /\b(?:(?:me (?:pasas?|envias?|mandas?|das?)|pasame|enviame|mandame|dame|comparte)(?: (?:el|la|los|tu|su))? (?:datos|cuenta|numero|id|enlace|pay ?pal|clabe|spei|banorte|transferencia|pago movil|banesco|binance)|^(?:si )?(?:los )?(?:datos|cuenta|numero|id|enlace)(?: (?:de|del|para|por)\b|$))/.test(
+    /\b(?:(?:me (?:pasas?|envias?|mandas?|das?)|pasame|enviame|mandame|dame|comparte)(?: (?:el|la|los|tu|su))? (?:datos|cuenta|numero|id|enlace|pay ?pal|clabe|spei|banorte|transferencia|pago movil|banesco|binance)|(?:pasal[oa]s?|pasamel[oa]s?|envial[oa]s?|enviamel[oa]s?|mandal[oa]s?|mandamel[oa]s?|damel[oa]s?|compartel[oa]s?)|^(?:si )?(?:los )?(?:datos|cuenta|numero|id|enlace)(?: (?:de|del|para|por)\b|$))/.test(
       words,
     );
   const availabilityQuestion = /\b(?:aceptan|aceptas|admiten|reciben|recibes|tienen|manejan)\b/.test(
@@ -1410,7 +1412,7 @@ export function createAssistantAnswer(
     }
     const lastModelText = recent.findLast(({ role }) => role === "model")?.text ?? "";
     const recentMethods = methodsMentioned(normalize(lastModelText));
-    const activeMethod = state.method ?? (recentMethods.length === 1 ? recentMethods[0] : undefined);
+    const activeMethod = recentMethods.length === 1 ? recentMethods[0] : state.method;
     const binanceSelected = activeMethod === "pago_binance";
     const wantsResend = !loadImage && asksToResendDetails(words);
     const binanceDetails = wantsBinanceDetails(words) || (binanceSelected && wantsResend);
@@ -1457,7 +1459,9 @@ export function createAssistantAnswer(
     }
     const mobileAvailability =
       mobileOnly &&
-      /\b(?:aceptan|aceptas|admiten|reciben|recibes|se puede pagar|puedo pagar)\b/.test(words);
+      /\b(?:aceptan|aceptas|admiten|reciben|recibes|tienen|tienes|manejan|manejas|se puede pagar|puedo pagar)\b/.test(
+        words,
+      );
     if (!loadImage && (amountRequested || mobileAvailability)) {
       const lines = bcvQuoteLines(await getBcvRateContext(), namedPlan ?? state.plan);
       if (mobileAvailability) lines[0] = `Sí, aceptamos Pago Móvil. ${lines[0]}`;
@@ -1578,7 +1582,7 @@ export function createAssistantAnswer(
     const bcvContext = getBcvRateContext(amountRequested || mobileMentioned);
     try {
       const rate = await bcvContext;
-      const schemaContract = `Devuelve únicamente un objeto JSON con las claves "action" (una de: ${allowedActions.join(", ")}), "text" (string), "plan" (una de: none, ${Object.keys(plans).join(", ")}) y "method" (una de: none, ${paymentDetailKeys.join(", ")}). Nunca digas que ya enviaste datos de pago ni que no tienes el ID/cuenta: si el cliente elige una vía o pide los datos, usa action "send_details" con el method correspondiente y text vacío.`;
+      const schemaContract = `Devuelve únicamente un objeto JSON con las claves "action" (una de: ${allowedActions.join(", ")}), "text" (string), "plan" (una de: none, ${Object.keys(plans).join(", ")}) y "method" (una de: none, ${paymentDetailKeys.join(", ")}). Los números de cuenta, cédula, teléfono, CLABE, PayPal y Binance ID los guarda el servidor de forma privada y se envían automáticamente cuando usas action "send_details" con el method correspondiente y text vacío. NUNCA digas que no tienes el número, cédula, banco, ID o cuenta en tu ficha ni que ya los enviaste.`;
       const systemText = [
         ...rules,
         schemaContract,
