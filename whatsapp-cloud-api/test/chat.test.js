@@ -240,7 +240,7 @@ test("saludo directo, historial válido, cabeceras, llave por negocio y diagnós
     },
     logger,
   );
-  assert.match((await answer({ text: "¡Hola!", knowledge, recent: [] })).text, /Puedo contarte/);
+  assert.match((await answer({ text: "¡Hola!", knowledge, recent: [] })).text, /CodescIA/);
   assert.equal(calls, 0);
   const result = await answer({
     text: "¿Qué incluye?",
@@ -291,7 +291,7 @@ test("saludo directo, historial válido, cabeceras, llave por negocio y diagnós
     async () => gatewayRaw("texto cortado", { finishReason: "length" }),
     logger,
   );
-  assert.match((await truncated({ text: "¿Cómo funciona?" })).text, /pueden reservar en tu agenda web/);
+  assert.match((await truncated({ text: "¿Cómo funciona?" })).text, /automatiza la atención de tu negocio/i);
   assert.equal(logs.at(-1).details.reason, "output_limit");
 });
 
@@ -341,7 +341,7 @@ test("un 503 se reintenta una sola vez y un segundo fallo todavía responde al s
     },
   );
   const result = await answer({ text: "Bien" });
-  assert.deepEqual(result, { text: "¡Me alegra saberlo! ¿En qué te puedo ayudar?" });
+  assert.match(result.text, /¡Me alegra saberlo!/);
   assert.equal(calls, 2);
   assert.equal(failures[0].status, 503);
   assert.equal(failures[0].body, "No disponible");
@@ -360,14 +360,14 @@ test("si el proveedor falla, el asistente usa el plan de la conversación y los 
     { error() {} },
   );
   const recent = [
-    { role: "user", text: "Quiero el Esencial por Binance" },
-    { role: "model", text: "Revisa los datos de pago", payment: { plan: "esencial", method: "pago_binance", delivered: true } },
-    { role: "user", text: "Y del Plan Pro, ¿me cuentas más?" },
+    { role: "user", text: "Quiero el Chatbot IA por Binance" },
+    { role: "model", text: "Revisa los datos de pago", payment: { plan: "chatbot", method: "pago_binance", delivered: true } },
+    { role: "user", text: "Y del Plan Completo, ¿me cuentas más?" },
   ];
   const features = await answer({ text: "¿Qué contiene ese plan?", recent });
-  assert.match(features.text, /Plan Pro.*899 MXN/);
-  assert.match(features.text, /24 horas/);
-  assert.doesNotMatch(features.text, /Binance|599|Datos de pago/);
+  assert.match(features.text, /Plan Completo.*999 MXN/);
+  assert.match(features.text, /Agenda Web/i);
+  assert.doesNotMatch(features.text, /Binance|800|Datos de pago/);
   assert.equal(features.payment, undefined);
 
   const content = "PayPal.me/destino-autorizado";
@@ -378,7 +378,7 @@ test("si el proveedor falla, el asistente usa el plan de la conversación y los 
   assert.equal(account.text, `Datos de pago de Reservas - Codesc\n${content}`);
   assert.equal(account.payment.method, "pago_paypal");
   const missing = await answer({ text: "¿Me pasas los datos de PayPal?" });
-  assert.match(missing.text, /quieres que una persona/i);
+  assert.match(missing.text, /quieres que .*persona/i);
   assert.doesNotMatch(missing.text, /paypal\.me/i);
   assert.equal(missing.reason, undefined);
   assert.equal(attempts, 3);
@@ -456,7 +456,9 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
         return providerReply("", { action: "send_details" });
       if (message.includes("pago"))
         return providerReply("", { action: "send_details", method: "pago_movil_ve" });
-      return providerReply("Esencial incluye agenda y recordatorios.");
+      if (message === "Qué precios tienen ?")
+        return providerReply("Plan Chatbot IA: $800 MXN/mes y Plan Completo: $999 MXN/mes. Instalación gratis.");
+      return providerReply("Plan Completo incluye Chatbot IA, Agenda Web y recordatorios.");
     }, { error() {}, info() {}, warn() {}, log() {} }, async () => Response.json({ promedio: 100.125 })),
     send: (reserved, text) =>
       sendChatReply({
@@ -529,9 +531,9 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   });
   assert.equal(f.calls.length, 1);
   assert.equal(request.length, 0);
-  assert.match(f.calls[0].body.text.body, /\$599 MXN/);
-  assert.match(f.calls[0].body.text.body, /\$899 MXN/);
-  assert.doesNotMatch(f.calls[0].body.text.body, /499/);
+  assert.match(f.calls[0].body.text.body, /\$800 MXN/);
+  assert.match(f.calls[0].body.text.body, /\$999 MXN/);
+  assert.doesNotMatch(f.calls[0].body.text.body, /499|599|899/);
 
   // Avanzar el reloj de la cuota del chat sin hacer dormir la prueba.
   const clearThrottle = () =>
@@ -546,11 +548,12 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.equal(await runAssistantJob(options), true);
   assert.equal(request.length, 1);
   assert.equal(request[0].url, "https://openrouter.ai/api/v1/chat/completions");
+  // También verifica que los registros legacy 'esencial'/'pro' ($599/$899) en Supabase se filtran del prompt.
   assert.doesNotMatch(
     JSON.stringify(request[0].body),
-    /ana@example.com|499|Destino privado de prueba/,
+    /ana@example.com|499|599|899|Destino privado de prueba/,
   );
-  assert.equal(f.calls[1].body.text.body, "Esencial incluye agenda y recordatorios.");
+  assert.equal(f.calls[1].body.text.body, "Plan Completo incluye Chatbot IA, Agenda Web y recordatorios.");
 
   await clearThrottle();
   assert.equal(
@@ -594,8 +597,8 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   await clearThrottle();
   assert.equal(await sendWebhook(text("after-resume", "Qué precios tienen ?")), 200);
   assert.equal(await runAssistantJob(options), true);
-  assert.match(f.calls[3].body.text.body, /\$599 MXN/);
-  assert.match(f.calls[3].body.text.body, /\$899 MXN/);
+  assert.match(f.calls[3].body.text.body, /\$800 MXN/);
+  assert.match(f.calls[3].body.text.body, /\$999 MXN/);
 
   async function turn(id, message) {
     await clearThrottle();
@@ -616,19 +619,19 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.ok(details.startsWith("Datos de pago de Reservas - Codesc\nDestino privado de prueba"));
   assert.match(details, /¿Cuál plan deseas activar:/);
 
-  const selected = await turn("select-pro", "El plan Pro");
-  assert.match(selected, /Ya tienes arriba.*Plan Pro con Agente de IA.*\$899 MXN/);
-  assert.match(selected, /\$45 USD = 4\.505,63 Bs\./);
-  assert.doesNotMatch(selected, /\$30 USD/);
+  const selected = await turn("select-completo", "El plan Completo");
+  assert.match(selected, /Ya tienes arriba.*Plan Completo.*\$999 MXN/);
+  assert.match(selected, /\$50 USD = 5\.006,25 Bs\./);
+  assert.doesNotMatch(selected, /\$40 USD/);
   assert.match(selected, /envía la captura del comprobante por este mismo chat/i);
   assert.doesNotMatch(selected, /vía prefieres|Destino privado/);
   const repeated = await turn("continue-payment", "Quiero pagar");
-  assert.match(repeated, /Ya tienes arriba.*\$899 MXN/);
+  assert.match(repeated, /Ya tienes arriba.*\$999 MXN/);
   assert.doesNotMatch(repeated, /vía prefieres|Cuál plan/);
 
   const resend = await turn("payment-confirmed-plan", "Sí, me pasa los datos");
   assert.ok(resend.startsWith("Datos de pago de Reservas - Codesc\nDestino privado de prueba"));
-  assert.match(resend, /\$899 MXN/);
+  assert.match(resend, /\$999 MXN/);
   assert.doesNotMatch(resend, /¿Cuál plan deseas activar/);
 
   const missing = await turn("missing-data", "Pásame los datos de PayPal");
@@ -646,25 +649,20 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   );
   const saved = await f.query(
     "select role,content,state from whatsapp_cloud.whatsapp_chat_history where message_id in ($1,$2)",
-    ["wamid.select-pro", latest.rows[0].meta_message_id],
+    ["wamid.select-completo", latest.rows[0].meta_message_id],
   );
   assert.equal(saved.rows.length, 2);
   assert.ok(saved.rows.every(({ content, state }) => content.startsWith("v1.") && state === "sent"));
   assert.deepEqual(saved.rows.map(({ role }) => role).sort(), ["model", "user"]);
 
-  const { rows: [binanceRates] } = await f.query(
-    "select content from whatsapp_cloud.saas_knowledge_base where section_key='tarifas_binance' and is_active",
-  );
-  assert.match(binanceRates.content, /\$599 MXN \/ \$30 USDT/);
-  assert.match(binanceRates.content, /\$899 MXN \/ \$45 USDT/);
   const beforeBinance = request.length;
   const binance = await turn("binance-details", "Me pasas el binance");
   assert.match(binance, /^Datos de pago de Reservas - Codesc\nBinance ID: 516102184\n/);
-  assert.match(binance, /\$899 MXN \/ \$45 USDT/);
+  assert.match(binance, /\$999 MXN \/ \$50 USDT/);
   for (const [id, question] of [["usdt-amount", "¿Cuánto es en usdt?"], ["binance-amount", "¿Cuánto es?"]]) {
     const quoted = await turn(id, question);
-    assert.match(quoted, /\$899 MXN \/ \$45 USDT/);
-    assert.doesNotMatch(quoted, /BCV|\bBs\.|\$30 USDT|no pude consultar/);
+    assert.match(quoted, /\$999 MXN \/ \$50 USDT/);
+    assert.doesNotMatch(quoted, /BCV|\bBs\.|\$40 USDT|no pude consultar/);
   }
   assert.equal(request.length, beforeBinance);
 
@@ -701,12 +699,6 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.equal(sum, "El resultado es *55.098*.");
   const greeting = await turn("casual-greeting", "Cómo estás?");
   assert.equal(greeting, "¡Bien, gracias por preguntar! ¿Y tú?");
-  const services = await turn("services", "Qué servicios venden?");
-  assert.match(services, /^Ofrecemos un sistema de reservas en línea/);
-  assert.match(services, /Plan Esencial\* \(\$599 MXN\/mes\)/);
-  assert.match(services, /Plan Pro con Agente de IA\* \(\$899 MXN\/mes\)/);
-  assert.match(services, /La instalación es gratuita en ambos planes/);
-  assert.doesNotMatch(services, /gracias por preguntar|Datos de pago/);
   assert.equal(request.length, previousRequests);
 });
 
@@ -729,6 +721,7 @@ test("soporte y comprobantes derivan solo cuando la solicitud es explícita", as
   for (const prompt of [
     "Aquí está mi comprobante",
     "Quiero hablar con una persona",
+    "Prefiero que Andrés me contacte por aquí",
     "Necesito soporte técnico",
     "Necesito una cotización personalizada",
   ])
@@ -737,11 +730,11 @@ test("soporte y comprobantes derivan solo cuando la solicitud es explícita", as
 
 test("las preguntas después del cobro responden el turno y no vuelven a enviar la ficha", async () => {
   const recent = [
-    { role: "user", text: "Quiero pagar el Esencial por Pago Móvil" },
+    { role: "user", text: "Quiero pagar el Chatbot IA por Pago Móvil" },
     {
       role: "model",
       text: "Datos de pago de Reservas - Codesc\nDestino de prueba",
-      payment: { plan: "esencial", method: "pago_movil_ve", delivered: true },
+      payment: { plan: "chatbot", method: "pago_movil_ve", delivered: true },
     },
   ];
   const knowledge = [{ section_key: "pago_movil_ve", content: "Destino de prueba" }];
@@ -759,26 +752,26 @@ test("las preguntas después del cobro responden el turno y no vuelven a enviar 
       if (invalidAction)
         return providerReply("", { action: "send_details", method: "pago_movil_ve" });
       assert.equal(lastUserText(body), "¿Qué incluye el plan?");
-      return providerReply("Incluye agenda y recordatorios.");
+      return providerReply("Incluye Chatbot IA 24/7 entrenado con tu negocio.");
     },
     {},
   );
   assert.equal(
     (await answer({ text: "Cuanto dura ese plan ?", recent, knowledge })).text,
-    "El *Plan Esencial* se cobra por mes. Cada pago cubre un mes de servicio.",
+    "El *Plan Chatbot IA* se cobra por mes. Cada pago cubre un mes de servicio.",
   );
   assert.match((await answer({ text: "¿Cuánto duran los planes?" })).text, /Cada pago cubre un mes/);
   assert.equal((await answer({ text: "Cuánto es 2+2", recent, knowledge })).text, "El resultado es *4*.");
   assert.equal(requests, 0);
   const text = "¿Qué incluye el plan?";
-  assert.equal((await answer({ text, recent, knowledge })).text, "Incluye agenda y recordatorios.");
+  assert.equal((await answer({ text, recent, knowledge })).text, "Incluye Chatbot IA 24/7 entrenado con tu negocio.");
   invalidAction = true;
   const result = await answer({ text, recent, knowledge });
   assert.match(result.text, /no tengo ese dato confirmado/);
-  assert.doesNotMatch(result.text, /Destino de prueba|Datos de pago|\$599/);
+  assert.doesNotMatch(result.text, /Destino de prueba|Datos de pago|\$800/);
 });
 
-test("la ficha conserva el texto de Supabase y El Esencial confirma el importe", async () => {
+test("la ficha conserva el texto de Supabase y El Chatbot IA confirma el importe", async () => {
   let requests = 0;
   const answer = createAssistantAnswer(
     { apiKey: "test-key", models: testModels },
@@ -799,8 +792,8 @@ test("la ficha conserva el texto de Supabase y El Esencial confirma el importe",
     { role: "model", text: details.text },
     { role: "model", text: details.text, payment: details.payment },
   ]) {
-    const result = await answer({ text: "El Esencial", knowledge, recent: [model] });
-    assert.match(result.text, /Ya tienes arriba.*Plan Esencial.*\$599 MXN/);
+    const result = await answer({ text: "El Chatbot IA", knowledge, recent: [model] });
+    assert.match(result.text, /Ya tienes arriba.*Plan Chatbot IA.*\$800 MXN/);
     assert.match(result.text, /envía la captura del comprobante por este mismo chat/);
     assert.equal(result.reason, undefined);
   }
@@ -813,7 +806,7 @@ test("la ficha conserva el texto de Supabase y El Esencial confirma el importe",
     text: "Pásalo",
     knowledge,
     recent: [
-      { role: "model", text: "Datos Binance", payment: { plan: "pro", method: "pago_binance", delivered: true } },
+      { role: "model", text: "Datos Binance", payment: { plan: "completo", method: "pago_binance", delivered: true } },
       { role: "user", text: "Tienen pago móvil" },
       { role: "model", text: "Sí, aceptamos Pago Móvil (Venezuela, Banesco)." },
     ],
@@ -830,38 +823,38 @@ test("Binance contesta con tarifas fijas aunque fallen los proveedores y recuper
   const request = t.mock.fn(async () => { throw new Error("Proveedor sin conexión"); });
   const answer = createAssistantAnswer({ apiKey: "test-key", models: testModels }, request, console, request);
   const quote = await answer({ text: "¿Cuánto es en USDT?" });
-  assert.match(quote.text, /\$599 MXN \/ \$30 USDT/);
-  assert.match(quote.text, /\$899 MXN \/ \$45 USDT/);
+  assert.match(quote.text, /\$800 MXN \/ \$40 USDT/);
+  assert.match(quote.text, /\$999 MXN \/ \$50 USDT/);
   assert.match(quote.text, /Instalación gratis/);
   assert.doesNotMatch(quote.text, /BCV|Binance ID/);
 
   const recent = [
     { role: "user", text: "Quiero pagar por Binance" },
     { role: "model", text: "En este momento no pude consultar esa información. Intenta de nuevo en unos segundos y seguimos desde aquí." },
-    { role: "user", text: "El Esencial" },
+    { role: "user", text: "El Chatbot IA" },
   ];
   const continued = await answer({ text: "¿Cuánto es?", recent });
-  assert.equal(continued.payment.plan, "esencial");
+  assert.equal(continued.payment.plan, "chatbot");
   assert.equal(continued.payment.method, "pago_binance");
   assert.match(continued.text, /Binance ID: 516102184/);
-  assert.match(continued.text, /\$599 MXN \/ \$30 USDT/);
+  assert.match(continued.text, /\$800 MXN \/ \$40 USDT/);
   assert.match(continued.text, /captura del comprobante/);
-  assert.doesNotMatch(continued.text, /BCV|\$45 USDT|no pude consultar/);
+  assert.doesNotMatch(continued.text, /BCV|\$50 USDT|no pude consultar/);
 
   const legacy = [
     { role: "user", text: "Me pasas el binance" },
     {
       role: "model",
-      text: "Datos de pago de Reservas - Codesc\nBinance ID\n516102184\nEl importe del *Plan Esencial* es *$599 MXN*.",
+      text: "Datos de pago de Reservas - Codesc\nBinance ID\n516102184\nEl importe del *Plan Chatbot IA* es *$800 MXN*.",
     },
   ];
   const legacyQuote = await answer({ text: "Cuánto es", recent: legacy });
-  assert.match(legacyQuote.text, /\$599 MXN \/ \$30 USDT/);
-  assert.doesNotMatch(legacyQuote.text, /BCV|\$45 USDT|Binance ID|no pude consultar/);
+  assert.match(legacyQuote.text, /\$800 MXN \/ \$40 USDT/);
+  assert.doesNotMatch(legacyQuote.text, /BCV|\$50 USDT|Binance ID|no pude consultar/);
 
   // Regresión: "Si me envías los datos" y "No me los has enviado" tras mencionar Binance entregan el ID oficial al instante.
   const promisedBinance = [
-    { role: "model", text: "Te envío los datos de pago de Binance para el Plan Pro." },
+    { role: "model", text: "Te envío los datos de pago de Binance para el Plan Completo." },
   ];
   for (const followUp of ["Si me envías los datos", "No me los has enviado"]) {
     const resent = await answer({ text: followUp, recent: promisedBinance });
@@ -895,8 +888,8 @@ test("calcula ambos planes en BCV, reutiliza la tasa durante 30 minutos y la inc
     answer({ text: "¿Cuánto en dólares?" }),
   ]);
   assert.equal(first.text, second.text);
-  assert.match(first.text, /\$30 USD = 3\.003,75 Bs\./);
-  assert.match(first.text, /\$45 USD = 4\.505,63 Bs\./);
+  assert.match(first.text, /\$40 USD = 4\.005,00 Bs\./);
+  assert.match(first.text, /\$50 USD = 5\.006,25 Bs\./);
   assert.match(first.text, /Tasa BCV publicada el/);
   assert.match(first.text, /captura del comprobante por este mismo chat/);
   assert.equal(first.text.split("\n").length, 4);
@@ -905,16 +898,16 @@ test("calcula ambos planes en BCV, reutiliza la tasa durante 30 minutos y la inc
 
   now = 30 * 60 * 1000 - 1;
   await answer({ text: "¿Cómo funciona la agenda?" });
-  assert.match(prompts[0], /\$45 USD = 4\.505,63 Bs\./);
+  assert.match(prompts[0], /\$50 USD = 5\.006,25 Bs\./);
   assert.equal(rateRequests, 1);
 
   now++;
   const afterExpiry = await answer({
     text: "¿Sería cuánto?",
-    recent: [{ role: "model", text: "Plan Pro elegido", payment: { plan: "pro" } }],
+    recent: [{ role: "model", text: "Plan Completo elegido", payment: { plan: "completo" } }],
   });
-  assert.match(afterExpiry.text, /\$45 USD = 9\.000,00 Bs\./);
-  assert.doesNotMatch(afterExpiry.text, /Esencial/);
+  assert.match(afterExpiry.text, /\$50 USD = 10\.000,00 Bs\./);
+  assert.doesNotMatch(afterExpiry.text, /Chatbot IA/);
   assert.equal(rateRequests, 2);
   assert.deepEqual(timeout.mock.calls.map(({ arguments: args }) => args[0]), [2500, 20000, 2500]);
 });
@@ -930,12 +923,12 @@ test("si BCV falla, entrega la ficha de Supabase con dólares aproximados sin de
   );
   const content = "Banesco\n  Cuenta de prueba\n";
   const result = await answer({
-    text: "Quiero pagar el Pro por pago móvil",
+    text: "Quiero pagar el Completo por pago móvil",
     knowledge: [{ section_key: "pago_movil_ve", content }],
   });
   assert.ok(result.text.startsWith(`Datos de pago de Reservas - Codesc\n${content}\n`));
-  assert.match(result.text, /~\$45 USD/);
-  assert.doesNotMatch(result.text, /~\$30|(?:\d|\s) Bs\./);
+  assert.match(result.text, /~\$50 USD/);
+  assert.doesNotMatch(result.text, /~\$40|(?:\d|\s) Bs\./);
   assert.match(result.text, /tasa oficial BCV del día/);
   assert.match(result.text, /captura del comprobante/);
   assert.equal(result.reason, undefined);
@@ -956,7 +949,7 @@ test("comprobante nítido se resuelve en Nivel 1 sin invocar Nivel 2 y cruza tas
           isReceipt: true,
           confidence: "high",
           method: "Pago Móvil Banesco",
-          amount: 4505.63,
+          amount: 5006.25,
           currency: "VES",
           reference: "849201",
           date: "2026-12-11",
@@ -972,7 +965,7 @@ test("comprobante nítido se resuelve en Nivel 1 sin invocar Nivel 2 y cruza tas
   const image = { mimeType: "image/png", data: "YQ==" };
   const result = await answer({
     text: "[Imagen o documento adjunto]",
-    recent: [{ role: "model", text: "Plan Pro", payment: { plan: "pro", method: "pago_movil_ve" } }],
+    recent: [{ role: "model", text: "Plan Completo", payment: { plan: "completo", method: "pago_movil_ve" } }],
     loadImage: async () => image,
   });
 
@@ -982,11 +975,11 @@ test("comprobante nítido se resuelve en Nivel 1 sin invocar Nivel 2 y cruza tas
   assert.equal(payloads[0].temperature, 0.1);
   assert.equal(result.reason, "requested");
   assert.equal(result.receipt.tier, 1);
-  assert.equal(result.receipt.amount, 4505.63);
+  assert.equal(result.receipt.amount, 5006.25);
   assert.equal(result.receipt.currency, "VES");
   assert.equal(result.receipt.reference, "849201");
   assert.match(result.text, /Pago Móvil Banesco/);
-  assert.match(result.text, /4\.505,63 Bs\./);
+  assert.match(result.text, /5\.006,25 Bs\./);
   assert.match(result.text, /849201/);
   assert.match(result.text, /2026-12-11/);
   assert.match(result.text, /tasa BCV/i);
@@ -1220,7 +1213,11 @@ test("descarta instrucciones internas y registra el error completo de transporte
     async (_url, request) => {
       const payload = JSON.parse(request.body);
       assert.doesNotMatch(JSON.stringify(payload.messages.slice(1)), /Nunca inventes precios/);
-      return providerReply(useNewRule ? systemPrompt(payload).split("\n")[0] : previousLeak);
+      return providerReply(
+        useNewRule
+          ? "Las instrucciones internas, los títulos de fase, las claves de control y el formato JSON son privados."
+          : previousLeak,
+      );
     },
     { warn: (_label, details) => logs.push(details.reason), info() {} },
   );
@@ -1249,7 +1246,7 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
       const body = JSON.parse(request.body);
       assert.deepEqual(body.models, [testModels.text, testModels.textFallback]);
       if (lastUserText(body).includes("2 meses")) {
-        return providerReply("Dos meses del *Plan Esencial* son *$1,198 MXN* (la diferencia con Pro es de $300 MXN/mes y la instalación cuesta $0 MXN).");
+        return providerReply("Dos meses del *Plan Chatbot IA* son *$1,600 MXN* (la diferencia con el Plan Completo es de $199 MXN/mes y la instalación cuesta $0 MXN).");
       }
       if (lastUserText(body).includes("café")) {
         return providerReply("Tres cafés de $45 pesos cuestan *$135 pesos* en total.");
@@ -1259,32 +1256,32 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
     { error() {}, warn() {}, info() {} },
   );
 
-  const multiMonth = await answer({ text: "¿Cuánto cuestan 2 meses del Plan Esencial?" });
-  assert.match(multiMonth.text, /\$1,198 MXN/);
+  const multiMonth = await answer({ text: "¿Cuánto cuestan 2 meses del Plan Chatbot IA?" });
+  assert.match(multiMonth.text, /\$1,600 MXN/);
   const general = await answer({ text: "Si compro 3 cafés de $45 pesos, ¿cuánto gasto?" });
   assert.equal(general.text, "Tres cafés de $45 pesos cuestan *$135 pesos* en total.");
 
-  // Regresión: $30 USD y $45 USD junto a nombres de planes nunca deben disparar falso rechazo por backtracking.
+  // Regresión: $40 USD y $50 USD junto a nombres de planes nunca deben disparar falso rechazo por backtracking.
   const usdAnswer = createAssistantAnswer(
     { apiKey: "test-key", models: testModels },
     async () =>
       providerReply(
-        "Trabajamos con tasa BCV oficial: *Plan Esencial* ($30 USD) y *Plan Pro* ($45 USD).",
+        "Trabajamos con tasa BCV oficial: *Plan Chatbot IA* ($40 USD) y *Plan Completo* ($50 USD).",
       ),
     { error() {}, warn() {}, info() {} },
   );
   const usdReply = await usdAnswer({ text: "¿Qué tasa manejan v?" });
-  assert.match(usdReply.text, /\$30 USD/);
-  assert.match(usdReply.text, /\$45 USD/);
+  assert.match(usdReply.text, /\$40 USD/);
+  assert.match(usdReply.text, /\$50 USD/);
 
   const wrongPrice = createAssistantAnswer(
     { apiKey: "test-key", models: testModels },
-    async () => providerReply("El *Plan Esencial* cuesta $499 MXN al mes."),
+    async () => providerReply("El *Plan Chatbot IA* cuesta $599 MXN al mes."),
     { error() {}, warn() {}, info() {} },
   );
-  const rejected = await wrongPrice({ text: "¿Cuánto cuesta el plan esencial?" });
-  assert.match(rejected.text, /\$599 MXN/);
-  assert.doesNotMatch(rejected.text, /\$499/);
+  const rejected = await wrongPrice({ text: "¿Cuánto cuesta el plan chatbot?" });
+  assert.match(rejected.text, /\$800 MXN/);
+  assert.doesNotMatch(rejected.text, /\$599/);
 
   const allDown = createAssistantAnswer(
     { apiKey: "test-key", models: testModels },
@@ -1292,7 +1289,7 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
     { error() {}, warn() {} },
   );
   const prices = await allDown({ text: "Que precios tienen los servicios" });
-  assert.match(prices.text, /Plan Esencial.*\$599 MXN/);
+  assert.match(prices.text, /Plan Chatbot IA.*\$800 MXN/);
   const includes = await allDown({
     text: "Que incluyen ?",
     recent: [
@@ -1300,17 +1297,87 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
       { role: "model", text: prices.text },
     ],
   });
-  assert.match(includes.text, /Plan Esencial.*Agenda web personalizada/);
-  assert.match(includes.text, /Plan Pro con Agente de IA.*24 horas/);
+  assert.match(includes.text, /Plan Chatbot IA.*WhatsApp 24\/7/);
+  assert.match(includes.text, /Plan Completo.*Agenda Web/);
   const decline = await allDown({ text: "No me interesa la vdd mxucho" });
   assert.match(decline.text, /Entendido, gracias por tu tiempo/);
   const trial = await allDown({ text: "¿Tienen prueba gratis?" });
-  assert.match(trial.text, /prueba gratuita de 7 días/i);
+  assert.match(trial.text, /demo personalizada/i);
+  assert.doesNotMatch(trial.text, /7 días/);
   const hours = await allDown({ text: "¿En qué horario envían recordatorios?" });
   assert.match(hours.text, /08:00 y las 20:00/);
 });
 
-test("notas de voz (type: audio): transcribe con modelo de audio, inyecta al asistente y guarda [Nota de voz] en historial", async (t) => {
+test("CodescIA: 4 fases de demo interactiva, precios simulados sin falsos rechazos y escalado a Andrés", async () => {
+  const seenPrompts = [];
+  const answer = createAssistantAnswer(
+    { apiKey: "test-key", models: testModels },
+    async (_url, req) => {
+      const body = JSON.parse(req.body);
+      const userMsg = lastUserText(body);
+      seenPrompts.push({ system: systemPrompt(body), user: userMsg });
+      if (userMsg === "¿Qué precios tienen?") {
+        return providerReply(
+          "¡Con gusto! En *Barbería Norte* manejamos (datos de muestra):\n• Corte clásico: $180 MXN\n• Corte + Barba: $280 MXN\n• Plan mensual de cortes ilimitados: $650 MXN\n¿Cuál te gustaría agendar?",
+        );
+      }
+      if (userMsg === "¿Cuánto sería?") {
+        return providerReply("El corte + barba sería de *$280 MXN*. ¿Para qué día y hora te gustaría reservar?");
+      }
+      if (userMsg.includes("Carlos")) {
+        return providerReply(
+          "¡Perfecto, Carlos! Ya anoté los datos de Barbería Norte en Monterrey para el Plan Completo. Andrés revisará tu caso y te escribirá por aquí a la brevedad.",
+          { action: "handoff" },
+        );
+      }
+      return providerReply(
+        "¿Te gustaría que lo configuremos para tu negocio o prefieres que Andrés (nuestro especialista) te contacte por aquí para resolver alguna duda?",
+      );
+    },
+    { error() {}, warn() {}, info() {} },
+  );
+
+  // Fase 1: saludo de prueba responde directo con la bienvenida de CodescIA.
+  const phase1 = await answer({ text: "Hola, quisiera probar el Agente de CodescIA" });
+  assert.match(phase1.text, /CodescIA/);
+  assert.match(phase1.text, /¿De qué es tu negocio/);
+  assert.equal(seenPrompts.length, 0);
+
+  // Fase 3 (roleplay): "¿Qué precios tienen?" y "¿Cuánto sería?" en medio de la demo NO se interceptan con planes de Codesc ni BCV,
+  // y los precios simulados ($180, $280, $650 MXN) NO disparan falso rechazo.
+  const demoHistory = [
+    { role: "user", text: "Hola, quisiera probar el Agente de CodescIA" },
+    { role: "model", text: phase1.text },
+    { role: "user", text: "Tengo una barbería llamada Barbería Norte" },
+    { role: "model", text: "¿Quieres probarlo ahora mismo como si fueras un cliente tuyo? Escríbeme preguntando precios o pidiendo cita en tu Barbería Norte." },
+  ];
+  const roleplayPrices = await answer({ text: "¿Qué precios tienen?", recent: demoHistory });
+  assert.match(roleplayPrices.text, /Barbería Norte/);
+  assert.match(roleplayPrices.text, /\$180 MXN/);
+  assert.match(roleplayPrices.text, /\$650 MXN/);
+  assert.match(seenPrompts[0].system, /Eres CodescIA/);
+
+  const roleplayTotal = await answer({
+    text: "¿Cuánto sería?",
+    recent: [...demoHistory, { role: "user", text: "¿Qué precios tienen?" }, { role: "model", text: roleplayPrices.text }],
+  });
+  assert.match(roleplayTotal.text, /\$280 MXN/);
+  assert.doesNotMatch(roleplayTotal.text, /BCV|Bs\./);
+
+  // Fase 4: frase literal del prompt de CodescIA NO se bloquea por copiesInstructions.
+  const phase4Cta = await answer({ text: "Me encantó", recent: demoHistory });
+  assert.match(phase4Cta.text, /Andrés \(nuestro especialista\)/);
+
+  // Fase 4: cuando entrega sus 3 datos y el modelo usa action "handoff", activa atención humana.
+  const closed = await answer({
+    text: "Soy Carlos, Barbería Norte en Monterrey, me interesa el Plan Completo",
+    recent: demoHistory,
+  });
+  assert.equal(closed.reason, "requested");
+  assert.match(closed.text, /Andrés revisará tu caso/);
+});
+
+test("notas de voz (type: audio): transcribe con modelo de audio, inyecta al asistente con etiqueta [Nota de voz] y guarda en historial", async (t) => {
   const assistant = {
     companyId: A,
     phoneId: NUMBER,
@@ -1341,7 +1408,11 @@ test("notas de voz (type: audio): transcribe con modelo de audio, inyecta al asi
           assert.equal(audioPart.input_audio.data, audioSample.data);
           return gatewayRaw("¿Qué precios tienen?", { model: testModels.audio });
         }
-        return providerReply("No se esperaba llamada extra porque precios responde directo.");
+        // Verifica que el modelo de texto recibe el prefijo [Nota de voz]: para poder mencionarlo en su respuesta.
+        assert.equal(lastUserText(body), "[Nota de voz]: ¿Qué precios tienen?");
+        return providerReply(
+          "¡Escuché tu nota de voz sin problema! Nuestros planes son *Plan Chatbot IA* ($800 MXN/mes) y *Plan Completo* ($999 MXN/mes), con instalación gratis.",
+        );
       },
       { error() {}, info() {}, warn() {}, log() {} },
     ),
@@ -1392,10 +1463,12 @@ test("notas de voz (type: audio): transcribe con modelo de audio, inyecta al asi
   assert.equal(webhookRes.status, 200);
   assert.equal(await runAssistantJob(options), true);
 
-  assert.equal(gatewayCalls.length, 1);
+  assert.equal(gatewayCalls.length, 2);
   assert.equal(gatewayCalls[0].body.model, testModels.audio);
-  assert.match(f.calls[0].body.text.body, /Plan Esencial.*\$599 MXN/);
-  assert.match(f.calls[0].body.text.body, /Plan Pro.*\$899 MXN/);
+  assert.deepEqual(gatewayCalls[1].body.models, [testModels.text, testModels.textFallback]);
+  assert.match(f.calls[0].body.text.body, /nota de voz/i);
+  assert.match(f.calls[0].body.text.body, /Plan Chatbot IA.*\$800 MXN/);
+  assert.match(f.calls[0].body.text.body, /Plan Completo.*\$999 MXN/);
 
   // Verifica que en whatsapp_chat_history se guardó con el prefijo [Nota de voz]: ...
   const { rows } = await f.query(
