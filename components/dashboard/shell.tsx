@@ -249,7 +249,15 @@ export function DashboardShell({
               </Link>
             </div>
           )}
-          <main id="contenido" className="mx-auto max-w-[1500px] p-5 sm:p-8">
+          <main
+            id="contenido"
+            className={cn(
+              "mx-auto",
+              selected === "mensajes"
+                ? "max-w-[1920px] px-3 py-3 sm:px-5 sm:py-4 lg:px-6"
+                : "max-w-[1500px] p-5 sm:p-8",
+            )}
+          >
             <motion.div
               key={selected}
               className="dash-enter"

@@ -586,6 +586,7 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   const conversation = (await f.api(A)).data.conversations[0];
   assert.equal(conversation.humanMode, true);
   const thread = await f.api(`${A}/${conversation.id}`);
+  assert.equal(thread.data.humanMode, true);
   assert.ok(thread.data.messages.some((message) => message.body === "¿Me pueden ayudar?"));
 
   const resumePath = `${A}/${conversation.id}/resume-assistant`;
@@ -594,6 +595,7 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.equal((await f.api(resumePath, { body: {} })).status, 200);
   assert.equal(await runAssistantJob(options), false);
   assert.equal((await f.api(A)).data.conversations[0].humanMode, false);
+  assert.equal((await f.api(`${A}/${conversation.id}`)).data.humanMode, false);
   await clearThrottle();
   assert.equal(await sendWebhook(text("after-resume", "Qué precios tienen ?")), 200);
   assert.equal(await runAssistantJob(options), true);

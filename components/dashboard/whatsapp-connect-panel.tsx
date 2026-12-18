@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ExternalLink, RefreshCw, Smartphone } from "lucide-react";
+import { ArrowUpRight, ExternalLink, MessagesSquare, RefreshCw, Smartphone } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -189,9 +190,19 @@ export function WhatsAppConnectPanel({
         )}
         {connected && (
           <>
-            <p className="text-base leading-7">
-              <strong>Número conectado</strong> {connection.phone || connection.name}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-4 py-3">
+              <p className="text-sm leading-6 text-emerald-900">
+                <strong className="font-semibold">Número conectado:</strong>{" "}
+                {connection.phone || connection.name}
+              </p>
+              <Button asChild size="sm" className="h-9 gap-1.5 px-3.5">
+                <Link href="/dashboard/mensajes">
+                  <MessagesSquare className="size-4" />
+                  Abrir bandeja de mensajes
+                  <ArrowUpRight className="size-3.5" />
+                </Link>
+              </Button>
+            </div>
             <ul className="space-y-2">
               {templates.map(({ kind, title, status }) => (
                 <li

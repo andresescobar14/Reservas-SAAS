@@ -242,10 +242,12 @@ function createChatStore({
             )
           ).rows[0]
         : null;
+      const handoffs = await assistant?.handoffs(company, [c.peer_hash]);
       return {
         messages: visible.map(publicMessage),
         hasMore,
         nextCursor: hasMore ? visible[0].id : null,
+        humanMode: handoffs?.has(c.peer_hash) ?? false,
         lastInboundAt: c.last_inbound_at ? new Date(c.last_inbound_at).toISOString() : null,
         appointment: appointment
           ? {

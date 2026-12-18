@@ -25,7 +25,7 @@ export type InboxConversation = {
   } | null;
 };
 
-export type InboxFilter = "all" | "unread" | "closed";
+export type InboxFilter = "all" | "unread" | "human" | "closed";
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
 // Only an inbound customer message opens the service window, never an outgoing template.
@@ -33,7 +33,17 @@ export function serviceWindow(lastInboundAt: string | null, now: number) {
   const inbound = lastInboundAt ? Date.parse(lastInboundAt) : Number.NaN;
   const remainingMs =
     Number.isFinite(inbound) && inbound <= now ? Math.max(0, inbound + WINDOW_MS - now) : 0;
-  return { open: remainingMs > 0, remainingMs };
+  return { open: remainingMs > 0, remainingMs, progress: Math.min(1, remainingMs / WINDOW_MS) };
+}
+
+export function formatRemainingWindow(remainingMs: number) {
+  if (remainingMs <= 0) return "Cerrada";
+  const totalMinutes = Math.ceil(remainingMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours <= 0) return `${minutes} min`;
+  if (minutes === 0) return `${hours} h`;
+  return `${hours} h ${minutes} min`;
 }
 
 // List and thread requests can finish out of order. An older snapshot must not
@@ -62,13 +72,16 @@ export function filterConversations(
   const phoneQuery = text.replace(/[\s()+-]/g, "");
   return conversations
     .filter((item) => {
+      const lastBody = item.messages.at(-1)?.body || "";
       const matches =
         !text ||
         normalize(item.name).includes(text) ||
+        normalize(lastBody).includes(text) ||
         (phoneQuery.length > 0 && item.phone.replace(/\D/g, "").includes(phoneQuery));
       return (
         matches &&
         (filter !== "unread" || item.unread > 0) &&
+        (filter !== "human" || Boolean(item.humanMode)) &&
         (filter !== "closed" || !serviceWindow(item.lastInboundAt, now).open)
       );
     })
@@ -128,6 +141,7 @@ export function createPreviewConversations(referenceTime: string): InboxConversa
       name: "Ana Martínez",
       phone: "+52 55 0000 0101",
       unread: 2,
+      humanMode: false,
       lastInboundAt: ago(8),
       appointment: {
         startsAt: appointment(1),
@@ -158,6 +172,7 @@ export function createPreviewConversations(referenceTime: string): InboxConversa
       name: "Luis Herrera",
       phone: "+52 55 0000 0102",
       unread: 1,
+      humanMode: true,
       lastInboundAt: ago(24),
       appointment: {
         startsAt: appointment(2),
