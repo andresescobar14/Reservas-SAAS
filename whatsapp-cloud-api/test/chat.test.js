@@ -365,9 +365,9 @@ test("si el proveedor falla, el asistente usa el plan de la conversación y los 
     { role: "user", text: "Y del Plan Completo, ¿me cuentas más?" },
   ];
   const features = await answer({ text: "¿Qué contiene ese plan?", recent });
-  assert.match(features.text, /Plan Completo.*999 MXN/);
+  assert.match(features.text, /Plan Completo.*899 MXN/);
   assert.match(features.text, /Agenda Web/i);
-  assert.doesNotMatch(features.text, /Binance|800|Datos de pago/);
+  assert.doesNotMatch(features.text, /Binance|700|Datos de pago/);
   assert.equal(features.payment, undefined);
 
   const content = "PayPal.me/destino-autorizado";
@@ -457,7 +457,7 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
       if (message.includes("pago"))
         return providerReply("", { action: "send_details", method: "pago_movil_ve" });
       if (message === "Qué precios tienen ?")
-        return providerReply("Plan Chatbot IA: $800 MXN/mes y Plan Completo: $999 MXN/mes. Instalación gratis.");
+        return providerReply("Plan Chatbot IA: $700 MXN/mes y Plan Completo: $899 MXN/mes. Instalación gratis.");
       return providerReply("Plan Completo incluye Chatbot IA, Agenda Web y recordatorios.");
     }, { error() {}, info() {}, warn() {}, log() {} }, async () => Response.json({ promedio: 100.125 })),
     send: (reserved, text) =>
@@ -531,9 +531,9 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   });
   assert.equal(f.calls.length, 1);
   assert.equal(request.length, 0);
-  assert.match(f.calls[0].body.text.body, /\$800 MXN/);
-  assert.match(f.calls[0].body.text.body, /\$999 MXN/);
-  assert.doesNotMatch(f.calls[0].body.text.body, /499|599|899/);
+  assert.match(f.calls[0].body.text.body, /\$700 MXN/);
+  assert.match(f.calls[0].body.text.body, /\$899 MXN/);
+  assert.doesNotMatch(f.calls[0].body.text.body, /499|599|800|999/);
 
   // Avanzar el reloj de la cuota del chat sin hacer dormir la prueba.
   const clearThrottle = () =>
@@ -548,10 +548,10 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.equal(await runAssistantJob(options), true);
   assert.equal(request.length, 1);
   assert.equal(request[0].url, "https://openrouter.ai/api/v1/chat/completions");
-  // También verifica que los registros legacy 'esencial'/'pro' ($599/$899) en Supabase se filtran del prompt.
+  // También verifica que los registros legacy 'esencial'/'pro' en Supabase se filtran del prompt.
   assert.doesNotMatch(
     JSON.stringify(request[0].body),
-    /ana@example.com|499|599|899|Destino privado de prueba/,
+    /ana@example.com|499|599|Plan Esencial|Plan Pro|Destino privado de prueba/,
   );
   assert.equal(f.calls[1].body.text.body, "Plan Completo incluye Chatbot IA, Agenda Web y recordatorios.");
 
@@ -599,8 +599,8 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   await clearThrottle();
   assert.equal(await sendWebhook(text("after-resume", "Qué precios tienen ?")), 200);
   assert.equal(await runAssistantJob(options), true);
-  assert.match(f.calls[3].body.text.body, /\$800 MXN/);
-  assert.match(f.calls[3].body.text.body, /\$999 MXN/);
+  assert.match(f.calls[3].body.text.body, /\$700 MXN/);
+  assert.match(f.calls[3].body.text.body, /\$899 MXN/);
 
   async function turn(id, message) {
     await clearThrottle();
@@ -622,18 +622,18 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   assert.match(details, /¿Cuál plan deseas activar:/);
 
   const selected = await turn("select-completo", "El plan Completo");
-  assert.match(selected, /Ya tienes arriba.*Plan Completo.*\$999 MXN/);
-  assert.match(selected, /\$50 USD = 5\.006,25 Bs\./);
-  assert.doesNotMatch(selected, /\$40 USD/);
+  assert.match(selected, /Ya tienes arriba.*Plan Completo.*\$899 MXN/);
+  assert.match(selected, /\$45 USD = 4\.505,63 Bs\./);
+  assert.doesNotMatch(selected, /\$35 USD/);
   assert.match(selected, /envía la captura del comprobante por este mismo chat/i);
   assert.doesNotMatch(selected, /vía prefieres|Destino privado/);
   const repeated = await turn("continue-payment", "Quiero pagar");
-  assert.match(repeated, /Ya tienes arriba.*\$999 MXN/);
+  assert.match(repeated, /Ya tienes arriba.*\$899 MXN/);
   assert.doesNotMatch(repeated, /vía prefieres|Cuál plan/);
 
   const resend = await turn("payment-confirmed-plan", "Sí, me pasa los datos");
   assert.ok(resend.startsWith("Datos de pago de Reservas - Codesc\nDestino privado de prueba"));
-  assert.match(resend, /\$999 MXN/);
+  assert.match(resend, /\$899 MXN/);
   assert.doesNotMatch(resend, /¿Cuál plan deseas activar/);
 
   const missing = await turn("missing-data", "Pásame los datos de PayPal");
@@ -660,11 +660,11 @@ test("webhook comercial: persistencia, precios vigentes, respuesta simulada y at
   const beforeBinance = request.length;
   const binance = await turn("binance-details", "Me pasas el binance");
   assert.match(binance, /^Datos de pago de Reservas - Codesc\nBinance ID: 516102184\n/);
-  assert.match(binance, /\$999 MXN \/ \$50 USDT/);
+  assert.match(binance, /\$899 MXN \/ \$45 USDT/);
   for (const [id, question] of [["usdt-amount", "¿Cuánto es en usdt?"], ["binance-amount", "¿Cuánto es?"]]) {
     const quoted = await turn(id, question);
-    assert.match(quoted, /\$999 MXN \/ \$50 USDT/);
-    assert.doesNotMatch(quoted, /BCV|\bBs\.|\$40 USDT|no pude consultar/);
+    assert.match(quoted, /\$899 MXN \/ \$45 USDT/);
+    assert.doesNotMatch(quoted, /BCV|\bBs\.|\$35 USDT|no pude consultar/);
   }
   assert.equal(request.length, beforeBinance);
 
@@ -770,7 +770,7 @@ test("las preguntas después del cobro responden el turno y no vuelven a enviar 
   invalidAction = true;
   const result = await answer({ text, recent, knowledge });
   assert.match(result.text, /no tengo ese dato confirmado/);
-  assert.doesNotMatch(result.text, /Destino de prueba|Datos de pago|\$800/);
+  assert.doesNotMatch(result.text, /Destino de prueba|Datos de pago|\$700/);
 });
 
 test("la ficha conserva el texto de Supabase y El Chatbot IA confirma el importe", async () => {
@@ -795,7 +795,7 @@ test("la ficha conserva el texto de Supabase y El Chatbot IA confirma el importe
     { role: "model", text: details.text, payment: details.payment },
   ]) {
     const result = await answer({ text: "El Chatbot IA", knowledge, recent: [model] });
-    assert.match(result.text, /Ya tienes arriba.*Plan Chatbot IA.*\$800 MXN/);
+    assert.match(result.text, /Ya tienes arriba.*Plan Chatbot IA.*\$700 MXN/);
     assert.match(result.text, /envía la captura del comprobante por este mismo chat/);
     assert.equal(result.reason, undefined);
   }
@@ -825,8 +825,8 @@ test("Binance contesta con tarifas fijas aunque fallen los proveedores y recuper
   const request = t.mock.fn(async () => { throw new Error("Proveedor sin conexión"); });
   const answer = createAssistantAnswer({ apiKey: "test-key", models: testModels }, request, console, request);
   const quote = await answer({ text: "¿Cuánto es en USDT?" });
-  assert.match(quote.text, /\$800 MXN \/ \$40 USDT/);
-  assert.match(quote.text, /\$999 MXN \/ \$50 USDT/);
+  assert.match(quote.text, /\$700 MXN \/ \$35 USDT/);
+  assert.match(quote.text, /\$899 MXN \/ \$45 USDT/);
   assert.match(quote.text, /Instalación gratis/);
   assert.doesNotMatch(quote.text, /BCV|Binance ID/);
 
@@ -839,20 +839,20 @@ test("Binance contesta con tarifas fijas aunque fallen los proveedores y recuper
   assert.equal(continued.payment.plan, "chatbot");
   assert.equal(continued.payment.method, "pago_binance");
   assert.match(continued.text, /Binance ID: 516102184/);
-  assert.match(continued.text, /\$800 MXN \/ \$40 USDT/);
+  assert.match(continued.text, /\$700 MXN \/ \$35 USDT/);
   assert.match(continued.text, /captura del comprobante/);
-  assert.doesNotMatch(continued.text, /BCV|\$50 USDT|no pude consultar/);
+  assert.doesNotMatch(continued.text, /BCV|\$45 USDT|no pude consultar/);
 
   const legacy = [
     { role: "user", text: "Me pasas el binance" },
     {
       role: "model",
-      text: "Datos de pago de Reservas - Codesc\nBinance ID\n516102184\nEl importe del *Plan Chatbot IA* es *$800 MXN*.",
+      text: "Datos de pago de Reservas - Codesc\nBinance ID\n516102184\nEl importe del *Plan Chatbot IA* es *$700 MXN*.",
     },
   ];
   const legacyQuote = await answer({ text: "Cuánto es", recent: legacy });
-  assert.match(legacyQuote.text, /\$800 MXN \/ \$40 USDT/);
-  assert.doesNotMatch(legacyQuote.text, /BCV|\$50 USDT|Binance ID|no pude consultar/);
+  assert.match(legacyQuote.text, /\$700 MXN \/ \$35 USDT/);
+  assert.doesNotMatch(legacyQuote.text, /BCV|\$45 USDT|Binance ID|no pude consultar/);
 
   // Regresión: "Si me envías los datos" y "No me los has enviado" tras mencionar Binance entregan el ID oficial al instante.
   const promisedBinance = [
@@ -890,8 +890,8 @@ test("calcula ambos planes en BCV, reutiliza la tasa durante 30 minutos y la inc
     answer({ text: "¿Cuánto en dólares?" }),
   ]);
   assert.equal(first.text, second.text);
-  assert.match(first.text, /\$40 USD = 4\.005,00 Bs\./);
-  assert.match(first.text, /\$50 USD = 5\.006,25 Bs\./);
+  assert.match(first.text, /\$35 USD = 3\.504,38 Bs\./);
+  assert.match(first.text, /\$45 USD = 4\.505,63 Bs\./);
   assert.match(first.text, /Tasa BCV publicada el/);
   assert.match(first.text, /captura del comprobante por este mismo chat/);
   assert.equal(first.text.split("\n").length, 4);
@@ -900,7 +900,7 @@ test("calcula ambos planes en BCV, reutiliza la tasa durante 30 minutos y la inc
 
   now = 30 * 60 * 1000 - 1;
   await answer({ text: "¿Cómo funciona la agenda?" });
-  assert.match(prompts[0], /\$50 USD = 5\.006,25 Bs\./);
+  assert.match(prompts[0], /\$45 USD = 4\.505,63 Bs\./);
   assert.equal(rateRequests, 1);
 
   now++;
@@ -908,7 +908,7 @@ test("calcula ambos planes en BCV, reutiliza la tasa durante 30 minutos y la inc
     text: "¿Sería cuánto?",
     recent: [{ role: "model", text: "Plan Completo elegido", payment: { plan: "completo" } }],
   });
-  assert.match(afterExpiry.text, /\$50 USD = 10\.000,00 Bs\./);
+  assert.match(afterExpiry.text, /\$45 USD = 9\.000,00 Bs\./);
   assert.doesNotMatch(afterExpiry.text, /Chatbot IA/);
   assert.equal(rateRequests, 2);
   assert.deepEqual(timeout.mock.calls.map(({ arguments: args }) => args[0]), [2500, 20000, 2500]);
@@ -929,8 +929,8 @@ test("si BCV falla, entrega la ficha de Supabase con dólares aproximados sin de
     knowledge: [{ section_key: "pago_movil_ve", content }],
   });
   assert.ok(result.text.startsWith(`Datos de pago de Reservas - Codesc\n${content}\n`));
-  assert.match(result.text, /~\$50 USD/);
-  assert.doesNotMatch(result.text, /~\$40|(?:\d|\s) Bs\./);
+  assert.match(result.text, /~\$45 USD/);
+  assert.doesNotMatch(result.text, /~\$35|(?:\d|\s) Bs\./);
   assert.match(result.text, /tasa oficial BCV del día/);
   assert.match(result.text, /captura del comprobante/);
   assert.equal(result.reason, undefined);
@@ -1248,7 +1248,7 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
       const body = JSON.parse(request.body);
       assert.deepEqual(body.models, [testModels.text, testModels.textFallback]);
       if (lastUserText(body).includes("2 meses")) {
-        return providerReply("Dos meses del *Plan Chatbot IA* son *$1,600 MXN* (la diferencia con el Plan Completo es de $199 MXN/mes y la instalación cuesta $0 MXN).");
+        return providerReply("Dos meses del *Plan Chatbot IA* son *$1,400 MXN* (la diferencia con el Plan Completo es de $199 MXN/mes y la instalación cuesta $0 MXN).");
       }
       if (lastUserText(body).includes("café")) {
         return providerReply("Tres cafés de $45 pesos cuestan *$135 pesos* en total.");
@@ -1259,22 +1259,22 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
   );
 
   const multiMonth = await answer({ text: "¿Cuánto cuestan 2 meses del Plan Chatbot IA?" });
-  assert.match(multiMonth.text, /\$1,600 MXN/);
+  assert.match(multiMonth.text, /\$1,400 MXN/);
   const general = await answer({ text: "Si compro 3 cafés de $45 pesos, ¿cuánto gasto?" });
   assert.equal(general.text, "Tres cafés de $45 pesos cuestan *$135 pesos* en total.");
 
-  // Regresión: $40 USD y $50 USD junto a nombres de planes nunca deben disparar falso rechazo por backtracking.
+  // Regresión: $35 USD y $45 USD junto a nombres de planes nunca deben disparar falso rechazo por backtracking.
   const usdAnswer = createAssistantAnswer(
     { apiKey: "test-key", models: testModels },
     async () =>
       providerReply(
-        "Trabajamos con tasa BCV oficial: *Plan Chatbot IA* ($40 USD) y *Plan Completo* ($50 USD).",
+        "Trabajamos con tasa BCV oficial: *Plan Chatbot IA* ($35 USD) y *Plan Completo* ($45 USD).",
       ),
     { error() {}, warn() {}, info() {} },
   );
   const usdReply = await usdAnswer({ text: "¿Qué tasa manejan v?" });
-  assert.match(usdReply.text, /\$40 USD/);
-  assert.match(usdReply.text, /\$50 USD/);
+  assert.match(usdReply.text, /\$35 USD/);
+  assert.match(usdReply.text, /\$45 USD/);
 
   const wrongPrice = createAssistantAnswer(
     { apiKey: "test-key", models: testModels },
@@ -1282,7 +1282,7 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
     { error() {}, warn() {}, info() {} },
   );
   const rejected = await wrongPrice({ text: "¿Cuánto cuesta el plan chatbot?" });
-  assert.match(rejected.text, /\$800 MXN/);
+  assert.match(rejected.text, /\$700 MXN/);
   assert.doesNotMatch(rejected.text, /\$599/);
 
   const allDown = createAssistantAnswer(
@@ -1291,7 +1291,8 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
     { error() {}, warn() {} },
   );
   const prices = await allDown({ text: "Que precios tienen los servicios" });
-  assert.match(prices.text, /Plan Chatbot IA.*\$800 MXN/);
+  assert.match(prices.text, /Plan Chatbot IA.*\$700 MXN/);
+  assert.match(prices.text, /Plan Completo.*\$899 MXN/);
   const includes = await allDown({
     text: "Que incluyen ?",
     recent: [
@@ -1301,6 +1302,18 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
   });
   assert.match(includes.text, /Plan Chatbot IA.*WhatsApp 24\/7/);
   assert.match(includes.text, /Plan Completo.*Agenda Web/);
+  const contract = await allDown({ text: "¿Hay contrato o plazo forzoso?" });
+  assert.match(contract.text, /No hay contrato ni plazo forzoso/);
+  const coexist = await allDown({ text: "¿Pierdo mi WhatsApp Business o hay riesgo de bloqueo?" });
+  assert.match(coexist.text, /API oficial de Meta/);
+  const voiceFaq = await allDown({ text: "¿Entiende notas de voz y fotos?" });
+  assert.match(voiceFaq.text, /notas de voz/i);
+  const channels = await allDown({ text: "¿También funciona en Instagram o Facebook?" });
+  assert.match(channels.text, /WhatsApp con integración oficial/);
+  const countries = await allDown({ text: "¿Funciona fuera de México, por ejemplo en Colombia?" });
+  assert.match(countries.text, /cualquier país de habla hispana/i);
+  const reqs = await allDown({ text: "¿Qué necesito para empezar?" });
+  assert.match(reqs.text, /instalación y configuración inicial son \*gratis\*/i);
   const decline = await allDown({ text: "No me interesa la vdd mxucho" });
   assert.match(decline.text, /Entendido, gracias por tu tiempo/);
   const trial = await allDown({ text: "¿Tienen prueba gratis?" });
@@ -1310,7 +1323,7 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
   assert.match(hours.text, /08:00 y las 20:00/);
 });
 
-test("CodescIA: 4 fases de demo interactiva, precios simulados sin falsos rechazos y escalado a Andrés", async () => {
+test("CodescIA: 4 fases de demo interactiva, cualquier negocio sin secuestros de pago/soporte y escalado a Andrés", async () => {
   const seenPrompts = [];
   const answer = createAssistantAnswer(
     { apiKey: "test-key", models: testModels },
@@ -1326,10 +1339,21 @@ test("CodescIA: 4 fases de demo interactiva, precios simulados sin falsos rechaz
       if (userMsg === "¿Cuánto sería?") {
         return providerReply("El corte + barba sería de *$280 MXN*. ¿Para qué día y hora te gustaría reservar?");
       }
+      if (userMsg === "¿Aceptan pago móvil?" || userMsg === "Quiero hablar con un asesor") {
+        return providerReply(
+          "¡Claro! En *Moda Urbana* aceptamos Pago Móvil, transferencia y efectivo (datos de muestra). ¿Qué talla buscas?",
+        );
+      }
       if (userMsg.includes("Carlos")) {
         return providerReply(
           "¡Perfecto, Carlos! Ya anoté los datos de Barbería Norte en Monterrey para el Plan Completo. Andrés revisará tu caso y te escribirá por aquí a la brevedad.",
           { action: "handoff" },
+        );
+      }
+      if (userMsg === "Me encantó, quiero empezar") {
+        return providerReply(
+          "¡Genial! Para configurarlo gratis, dime tu nombre, el nombre de tu negocio y cuál plan prefieres.",
+          { action: "start_payment" },
         );
       }
       return providerReply(
@@ -1358,6 +1382,8 @@ test("CodescIA: 4 fases de demo interactiva, precios simulados sin falsos rechaz
   assert.match(roleplayPrices.text, /\$180 MXN/);
   assert.match(roleplayPrices.text, /\$650 MXN/);
   assert.match(seenPrompts[0].system, /Eres CodescIA/);
+  assert.match(seenPrompts[0].system, /\$700 MXN\/mes/);
+  assert.match(seenPrompts[0].system, /\$899 MXN\/mes/);
 
   const roleplayTotal = await answer({
     text: "¿Cuánto sería?",
@@ -1365,6 +1391,25 @@ test("CodescIA: 4 fases de demo interactiva, precios simulados sin falsos rechaz
   });
   assert.match(roleplayTotal.text, /\$280 MXN/);
   assert.doesNotMatch(roleplayTotal.text, /BCV|Bs\./);
+
+  // Roleplay de otro rubro (tienda de ropa): preguntar "¿Aceptan pago móvil?" o "Quiero hablar con un asesor"
+  // dentro de la simulación NO se secuestra con BCV ni handoff prematuro de Codesc.
+  const storeHistory = [
+    { role: "user", text: "Tengo una tienda de ropa llamada Moda Urbana" },
+    { role: "model", text: "¿Quieres probarlo ahora mismo como si fueras un cliente tuyo? Escríbeme preguntando precios o disponibilidad en tu Moda Urbana." },
+    { role: "user", text: "Hola, ¿tienen playeras?" },
+    { role: "model", text: "¡Hola! En Moda Urbana tenemos (datos de muestra): playera básica $250 MXN y hoodie $590 MXN." },
+  ];
+  const storeMobile = await answer({ text: "¿Aceptan pago móvil?", recent: storeHistory });
+  assert.match(storeMobile.text, /Moda Urbana/);
+  assert.doesNotMatch(storeMobile.text, /Tasa BCV|Plan Chatbot IA/);
+  const storeAdvisor = await answer({ text: "Quiero hablar con un asesor", recent: storeHistory });
+  assert.equal(storeAdvisor.reason, undefined);
+  assert.match(storeAdvisor.text, /Moda Urbana/);
+
+  // Si el modelo devuelve una acción no habilitada (distinta de send_details) con texto válido, no descarta el texto.
+  const softAction = await answer({ text: "Me encantó, quiero empezar", recent: [] });
+  assert.match(softAction.text, /Para configurarlo gratis/);
 
   // Fase 4: frase literal del prompt de CodescIA NO se bloquea por copiesInstructions.
   const phase4Cta = await answer({ text: "Me encantó", recent: demoHistory });
@@ -1379,7 +1424,7 @@ test("CodescIA: 4 fases de demo interactiva, precios simulados sin falsos rechaz
   assert.match(closed.text, /Andrés revisará tu caso/);
 });
 
-test("notas de voz (type: audio): transcribe con modelo de audio, inyecta al asistente con etiqueta [Nota de voz] y guarda en historial", async (t) => {
+test("notas de voz (type: audio): transcribe con modelo de audio, respalda si falla, inyecta [Nota de voz] y guarda en historial", async (t) => {
   const assistant = {
     companyId: A,
     phoneId: NUMBER,
@@ -1413,7 +1458,7 @@ test("notas de voz (type: audio): transcribe con modelo de audio, inyecta al asi
         // Verifica que el modelo de texto recibe el prefijo [Nota de voz]: para poder mencionarlo en su respuesta.
         assert.equal(lastUserText(body), "[Nota de voz]: ¿Qué precios tienen?");
         return providerReply(
-          "¡Escuché tu nota de voz sin problema! Nuestros planes son *Plan Chatbot IA* ($800 MXN/mes) y *Plan Completo* ($999 MXN/mes), con instalación gratis.",
+          "¡Escuché tu nota de voz sin problema! Nuestros planes son *Plan Chatbot IA* ($700 MXN/mes) y *Plan Completo* ($899 MXN/mes), con instalación gratis.",
         );
       },
       { error() {}, info() {}, warn() {}, log() {} },
@@ -1469,8 +1514,8 @@ test("notas de voz (type: audio): transcribe con modelo de audio, inyecta al asi
   assert.equal(gatewayCalls[0].body.model, testModels.audio);
   assert.deepEqual(gatewayCalls[1].body.models, [testModels.text, testModels.textFallback]);
   assert.match(f.calls[0].body.text.body, /nota de voz/i);
-  assert.match(f.calls[0].body.text.body, /Plan Chatbot IA.*\$800 MXN/);
-  assert.match(f.calls[0].body.text.body, /Plan Completo.*\$999 MXN/);
+  assert.match(f.calls[0].body.text.body, /Plan Chatbot IA.*\$700 MXN/);
+  assert.match(f.calls[0].body.text.body, /Plan Completo.*\$899 MXN/);
 
   // Verifica que en whatsapp_chat_history se guardó con el prefijo [Nota de voz]: ...
   const { rows } = await f.query(
@@ -1478,6 +1523,27 @@ test("notas de voz (type: audio): transcribe con modelo de audio, inyecta al asi
   );
   const stored = JSON.parse(decryptToken(rows[0].content, f.config.encryptionKey));
   assert.equal(stored.text, "[Nota de voz]: ¿Qué precios tienen?");
+
+  // Si falla el modelo principal de audio, respalda con textFallback automáticamente.
+  const audioFallbackModels = [];
+  const fallbackAudioAnswer = createAssistantAnswer(
+    assistant,
+    async (_url, req) => {
+      const body = JSON.parse(req.body);
+      audioFallbackModels.push(body.model ?? body.models);
+      if (body.model === testModels.audio) return new Response("Temporal", { status: 503 });
+      if (body.model === testModels.textFallback) return gatewayRaw("Tengo una veterinaria", { model: testModels.textFallback });
+      return providerReply("¡Escuché tu audio! Para tu veterinaria puedo atender 24/7.");
+    },
+    { error() {}, info() {}, warn() {} },
+  );
+  const recovered = await fallbackAudioAnswer({
+    text: "[Nota de voz]",
+    loadAudio: async () => audioSample,
+  });
+  assert.match(recovered.text, /veterinaria/i);
+  assert.equal(audioFallbackModels[0], testModels.audio);
+  assert.equal(audioFallbackModels[1], testModels.textFallback);
 
   // Audio inaudible o fallo de descarga responde pidiendo repetir o escribir.
   const inaudibleAnswer = createAssistantAnswer(
