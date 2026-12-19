@@ -174,7 +174,7 @@ export function WhatsAppShowcase() {
     >
       <div className="aurora-divider absolute inset-x-8 top-0" aria-hidden="true" />
       <ScrollReveal className="mx-auto max-w-2xl text-center">
-        <p className="eyebrow">WHATSAPP CLOUD API + AGENTE IA</p>
+        <p className="eyebrow">WHATSAPP CLOUD API + CODESCIA</p>
         <h2 id="whatsapp-ia-title" className="landing-heading mt-4 text-slate-900">
           Atiende, confirma y recuerda.
           <br />

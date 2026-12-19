@@ -99,6 +99,12 @@ async function fixture(
   };
   const db = createPostgresDb(config, pool),
     calls = [];
+  const displayNameState = {
+    verifiedName: "Clínica de prueba",
+    nameStatus: "APPROVED",
+    newDisplayName: null,
+    newNameStatus: null,
+  };
   const http = {
     async get(url, options) {
       calls.push({ url, params: options?.params });
@@ -157,18 +163,47 @@ async function fixture(
             ],
           },
         };
-      if (url.endsWith(PHONE_ID))
+      if (url.endsWith(PHONE_ID)) {
+        if (options?.params?.fields?.includes("new_display_name")) {
+          return {
+            data: {
+              verified_name: displayNameState.verifiedName,
+              name_status: displayNameState.nameStatus,
+              ...(displayNameState.newDisplayName
+                ? {
+                    new_display_name: displayNameState.newDisplayName,
+                    new_name_status: displayNameState.newNameStatus,
+                  }
+                : {}),
+            },
+          };
+        }
         return {
           data: { is_on_biz_app: coexistence, platform_type: "CLOUD_API", status: phoneStatus },
         };
+      }
       throw Error("Ruta Graph inesperada");
     },
-    async post(url, data) {
-      calls.push({ url, data });
+    async post(url, data, options) {
+      calls.push({ url, data, params: options?.params });
       if (url.endsWith("/subscribed_apps")) return { data: { success: true } };
       if (url.endsWith("/smb_app_data")) return { data: { request_id: `sync-${data.sync_type}` } };
       if (url.endsWith("/messages"))
         return { data: { messages: [{ id: `wamid.${crypto.randomUUID()}` }] } };
+      if (url.endsWith(`/${PHONE_ID}`) && options?.params?.new_display_name) {
+        displayNameState.newDisplayName = options.params.new_display_name;
+        displayNameState.newNameStatus = "PENDING_REVIEW";
+        return { data: { success: true } };
+      }
+      if (url.endsWith(`/${PHONE_ID}/register`)) {
+        if (displayNameState.newDisplayName) {
+          displayNameState.verifiedName = displayNameState.newDisplayName;
+          displayNameState.nameStatus = "APPROVED";
+          displayNameState.newDisplayName = null;
+          displayNameState.newNameStatus = null;
+        }
+        return { data: { success: true } };
+      }
       throw Error("Ruta Graph inesperada");
     },
   };
@@ -849,3 +884,51 @@ test("webhooks Coexistencia: actividad cifrada por empresa, progreso monotónico
   ).rows[0];
   assert.deepEqual(company, { connection_state: "DISCONNECTED", whatsapp_token_oficial: null });
 });
+
+test("nombre visible de WhatsApp: consulta, solicitud de cambio a CodescIA, re-registro con PIN y aislamiento", async (t) => {
+  const f = await fixture(t);
+  await f.connect();
+
+  // Otro propietario no puede consultar ni modificar el nombre visible.
+  assert.equal((await f.api(`whatsapp/display-name/${COMPANY}`, null, "other")).status, 404);
+  assert.equal(
+    (await f.api(`whatsapp/display-name/${COMPANY}`, { displayName: "CodescIA" }, "other")).status,
+    404,
+  );
+
+  // Validaciones de nombre y PIN.
+  assert.equal(
+    (await f.api(`whatsapp/display-name/${COMPANY}`, { displayName: "IA" })).status,
+    400,
+  );
+  assert.equal(
+    (await f.api(`whatsapp/display-name/${COMPANY}/register`, { pin: "1234" })).status,
+    400,
+  );
+
+  // Consulta actual.
+  const initial = await f.api(`whatsapp/display-name/${COMPANY}`);
+  assert.equal(initial.status, 200);
+  assert.equal(initial.body.verifiedName, "Clínica de prueba");
+  assert.equal(initial.body.nameStatus, "APPROVED");
+
+  // Solicitud de cambio a CodescIA.
+  const requested = await f.api(`whatsapp/display-name/${COMPANY}`, { displayName: "CodescIA" });
+  assert.equal(requested.status, 202);
+  assert.equal(requested.body.submitted, true);
+  assert.equal(requested.body.newDisplayName, "CodescIA");
+  assert.equal(requested.body.newNameStatus, "PENDING_REVIEW");
+
+  // Re-registro con PIN de 6 dígitos aplica el nombre aprobado y lo sincroniza en Supabase.
+  const registered = await f.api(`whatsapp/display-name/${COMPANY}/register`, { pin: "212834" });
+  assert.equal(registered.status, 200);
+  assert.equal(registered.body.registered, true);
+  assert.equal(registered.body.verifiedName, "CodescIA");
+  const stored = (
+    await f.query("SELECT verified_name FROM whatsapp_cloud.companies WHERE company_id=$1", [
+      COMPANY,
+    ])
+  ).rows[0];
+  assert.equal(stored.verified_name, "CodescIA");
+});
+

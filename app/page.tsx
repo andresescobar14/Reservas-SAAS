@@ -797,7 +797,7 @@ export default function HomePage() {
                 <ul className="mt-4 space-y-2.5 text-sm text-slate-600">
                   <li>
                     <a href="#whatsapp-ia" className="transition-colors hover:text-primary">
-                      WhatsApp + Agente IA
+                      WhatsApp + CodescIA
                     </a>
                   </li>
                   <li>
@@ -860,7 +860,7 @@ export default function HomePage() {
               <p>Menos pendientes. Más posibilidades.</p>
               <p className="inline-flex items-center gap-1.5">
                 <Globe2 size={13} className="text-emerald-600" aria-hidden="true" />
-                Reservas - Codesc · Agenda web y WhatsApp Cloud
+                Reservas - Codesc · CodescIA · Agenda web y WhatsApp Cloud
               </p>
             </div>
           </div>

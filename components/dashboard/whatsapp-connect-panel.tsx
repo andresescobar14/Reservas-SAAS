@@ -24,6 +24,13 @@ type Connection = {
   confirmationStatus: string;
 };
 
+type DisplayNameInfo = {
+  verifiedName: string | null;
+  nameStatus: string | null;
+  newDisplayName: string | null;
+  newNameStatus: string | null;
+};
+
 const labels: Record<string, string> = {
   APPROVED: "Aprobada",
   PENDING: "En revisión",
@@ -33,6 +40,15 @@ const labels: Record<string, string> = {
   NOT_CHECKED: "Pendiente de comprobar",
   PAUSED: "Pausada",
   DISABLED: "Deshabilitada",
+};
+
+const nameStatusLabels: Record<string, string> = {
+  APPROVED: "Aprobado",
+  AVAILABLE_WITHOUT_REVIEW: "Disponible",
+  PENDING_REVIEW: "En revisión por Meta",
+  DECLINED: "Rechazado por Meta",
+  EXPIRED: "Expirado",
+  NONE: "Sin revisar",
 };
 
 export function WhatsAppConnectPanel({
@@ -45,6 +61,11 @@ export function WhatsAppConnectPanel({
   onChanged: () => void;
 }) {
   const [connection, setConnection] = useState<Connection | null>(null);
+  const [displayNameInfo, setDisplayNameInfo] = useState<DisplayNameInfo | null>(null);
+  const [newNameInput, setNewNameInput] = useState("");
+  const [registerPin, setRegisterPin] = useState("");
+  const [showRegisterPin, setShowRegisterPin] = useState(false);
+  const [nameBusy, setNameBusy] = useState(false);
   const [busy, setBusy] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
@@ -87,6 +108,12 @@ export function WhatsAppConnectPanel({
     [api, companyId],
   );
 
+  const loadDisplayName = useCallback(
+    (signal?: AbortSignal) =>
+      api<DisplayNameInfo>(`display-name/${encodeURIComponent(companyId)}`, undefined, signal),
+    [api, companyId],
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal)
@@ -94,6 +121,15 @@ export function WhatsAppConnectPanel({
         if (controller.signal.aborted) return;
         setConnection(result.connection);
         setLoaded(true);
+        if (result.connection?.state === "CONNECTED") {
+          void loadDisplayName(controller.signal)
+            .then((info) => {
+              if (!controller.signal.aborted) setDisplayNameInfo(info);
+            })
+            .catch(() => {
+              // Se mantiene el nombre guardado en Supabase si Meta no responde al instante.
+            });
+        }
       })
       .catch((failure: unknown) => {
         if (!controller.signal.aborted) setError(messageFor(failure));
@@ -102,7 +138,7 @@ export function WhatsAppConnectPanel({
         if (!controller.signal.aborted) setBusy(false);
       });
     return () => controller.abort();
-  }, [load]);
+  }, [load, loadDisplayName]);
 
   async function act(path: string, values?: Record<string, string>) {
     setBusy(true);
@@ -128,6 +164,90 @@ export function WhatsAppConnectPanel({
     }
   }
 
+  async function refreshDisplayName() {
+    setNameBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const info = await loadDisplayName();
+      setDisplayNameInfo(info);
+      const updated = await load();
+      setConnection(updated.connection);
+      setNotice("Estado del nombre visible actualizado desde Meta.");
+    } catch (failure) {
+      setError(messageFor(failure));
+    } finally {
+      setNameBusy(false);
+    }
+  }
+
+  async function submitDisplayName(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = newNameInput.trim();
+    if (trimmed.length < 3) {
+      setError("Escribe un nombre de al menos 3 caracteres.");
+      return;
+    }
+    setNameBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api<DisplayNameInfo & { message?: string }>(
+        `display-name/${encodeURIComponent(companyId)}`,
+        { displayName: trimmed },
+      );
+      setDisplayNameInfo({
+        verifiedName: result.verifiedName,
+        nameStatus: result.nameStatus,
+        newDisplayName: result.newDisplayName,
+        newNameStatus: result.newNameStatus,
+      });
+      setNewNameInput("");
+      setNotice(result.message || "Solicitud de cambio de nombre enviada a Meta.");
+      const updated = await load();
+      setConnection(updated.connection);
+      onChanged();
+    } catch (failure) {
+      setError(messageFor(failure));
+    } finally {
+      setNameBusy(false);
+    }
+  }
+
+  async function submitRegisterPin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const pin = registerPin.trim();
+    if (!/^\d{6}$/.test(pin)) {
+      setError("Introduce el PIN de verificación en dos pasos de 6 dígitos.");
+      return;
+    }
+    setNameBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api<DisplayNameInfo & { message?: string }>(
+        `display-name/${encodeURIComponent(companyId)}/register`,
+        { pin },
+      );
+      setDisplayNameInfo({
+        verifiedName: result.verifiedName,
+        nameStatus: result.nameStatus,
+        newDisplayName: result.newDisplayName,
+        newNameStatus: result.newNameStatus,
+      });
+      setRegisterPin("");
+      setShowRegisterPin(false);
+      setNotice(result.message || "Número re-registrado con el nuevo nombre visible.");
+      const updated = await load();
+      setConnection(updated.connection);
+      onChanged();
+    } catch (failure) {
+      setError(messageFor(failure));
+    } finally {
+      setNameBusy(false);
+    }
+  }
+
   function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -143,6 +263,7 @@ export function WhatsAppConnectPanel({
   }
 
   const connected = connection?.state === "CONNECTED";
+  const activeDisplayName = displayNameInfo?.verifiedName || connection?.name || null;
   const templates = [
     {
       kind: "confirmation",
@@ -193,7 +314,9 @@ export function WhatsAppConnectPanel({
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-4 py-3">
               <p className="text-sm leading-6 text-emerald-900">
                 <strong className="font-semibold">Número conectado:</strong>{" "}
-                {connection.phone || connection.name}
+                {activeDisplayName && connection.phone
+                  ? `${activeDisplayName} · ${connection.phone}`
+                  : connection.phone || activeDisplayName}
               </p>
               <Button asChild size="sm" className="h-9 gap-1.5 px-3.5">
                 <Link href="/dashboard/mensajes">
@@ -202,6 +325,98 @@ export function WhatsAppConnectPanel({
                   <ArrowUpRight className="size-3.5" />
                 </Link>
               </Button>
+            </div>
+            <div className="space-y-3 rounded-xl border border-border bg-background/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold">Nombre visible en WhatsApp</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Actual:{" "}
+                    <strong className="font-medium text-foreground">
+                      {activeDisplayName || "Sin nombre"}
+                    </strong>
+                    {displayNameInfo?.nameStatus && (
+                      <> · {nameStatusLabels[displayNameInfo.nameStatus] || displayNameInfo.nameStatus}</>
+                    )}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={nameBusy || busy}
+                  onClick={() => void refreshDisplayName()}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <RefreshCw className={`size-3.5 ${nameBusy ? "animate-spin" : ""}`} />
+                  Comprobar en Meta
+                </Button>
+              </div>
+              {displayNameInfo?.newDisplayName && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  Cambio solicitado: <strong>{displayNameInfo.newDisplayName}</strong> ·{" "}
+                  {nameStatusLabels[displayNameInfo.newNameStatus || ""] ||
+                    displayNameInfo.newNameStatus ||
+                    "En proceso"}
+                </p>
+              )}
+              <form onSubmit={submitDisplayName} className="flex flex-wrap items-center gap-2">
+                <label className="sr-only" htmlFor="whatsapp-display-name">
+                  Nuevo nombre visible en WhatsApp
+                </label>
+                <Input
+                  id="whatsapp-display-name"
+                  value={newNameInput}
+                  onChange={(event) => setNewNameInput(event.target.value)}
+                  placeholder="Ej. CodescIA"
+                  minLength={3}
+                  maxLength={100}
+                  disabled={nameBusy || busy}
+                  className="h-9 max-w-xs"
+                />
+                <Button type="submit" size="sm" disabled={nameBusy || busy} className="h-9">
+                  Solicitar cambio en Meta
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={nameBusy || busy}
+                  onClick={() => setShowRegisterPin((open) => !open)}
+                  className="h-9"
+                >
+                  {showRegisterPin ? "Ocultar PIN" : "Aplicar nombre aprobado"}
+                </Button>
+              </form>
+              {showRegisterPin && (
+                <form
+                  onSubmit={submitRegisterPin}
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3"
+                >
+                  <p className="w-full text-xs text-muted-foreground">
+                    Cuando Meta apruebe el nombre, introduce tu PIN de verificación en dos pasos de
+                    6 dígitos para activarlo en WhatsApp (tienes 14 días tras la aprobación).
+                  </p>
+                  <label className="sr-only" htmlFor="whatsapp-register-pin">
+                    PIN de 6 dígitos
+                  </label>
+                  <Input
+                    id="whatsapp-register-pin"
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    value={registerPin}
+                    onChange={(event) => setRegisterPin(event.target.value.replace(/\D/g, ""))}
+                    placeholder="PIN de 6 dígitos"
+                    disabled={nameBusy || busy}
+                    className="h-9 w-40"
+                  />
+                  <Button type="submit" size="sm" disabled={nameBusy || busy} className="h-9">
+                    Activar nombre en WhatsApp
+                  </Button>
+                </form>
+              )}
             </div>
             <ul className="space-y-2">
               {templates.map(({ kind, title, status }) => (

@@ -1097,6 +1097,13 @@ function createPostgresOnboarding(pool, tx) {
         ],
       );
     },
+    async updateVerifiedName(companyId, phoneId, verifiedName) {
+      if (!verifiedName) return;
+      await pool.query(
+        "UPDATE whatsapp_cloud.companies SET verified_name=$3,connection_checked_at=now() WHERE company_id=$1 AND whatsapp_phone_id=$2 AND connection_state='CONNECTED'",
+        [companyId, phoneId, String(verifiedName).slice(0, 150)],
+      );
+    },
     async disconnect(companyId) {
       await pool.query(
         "UPDATE whatsapp_cloud.companies SET connection_state='DISCONNECTED',whatsapp_token_oficial=NULL,template_approved=false,connection_checked_at=now() WHERE company_id=$1",
@@ -1360,6 +1367,52 @@ function createMetaOnboarding(config, http, logger = console) {
           },
         ],
       });
+    },
+    async displayName(token, phoneId) {
+      const info = await graph("get", phoneId, token, null, {
+        fields: "verified_name,name_status,new_display_name,new_name_status",
+      });
+      return {
+        verifiedName:
+          typeof info?.verified_name === "string" && info.verified_name.trim()
+            ? info.verified_name.trim().slice(0, 150)
+            : null,
+        nameStatus:
+          typeof info?.name_status === "string" && info.name_status.trim()
+            ? info.name_status.trim().slice(0, 60)
+            : null,
+        newDisplayName:
+          typeof info?.new_display_name === "string" && info.new_display_name.trim()
+            ? info.new_display_name.trim().slice(0, 150)
+            : null,
+        newNameStatus:
+          typeof info?.new_name_status === "string" && info.new_name_status.trim()
+            ? info.new_name_status.trim().slice(0, 60)
+            : null,
+      };
+    },
+    async requestDisplayName(token, phoneId, displayName) {
+      const result = await graph("post", phoneId, token, {}, { new_display_name: displayName });
+      if (result?.success !== true)
+        fail(
+          502,
+          "META_DISPLAY_NAME_FAILED",
+          "Meta no aceptó la solicitud de cambio de nombre visible.",
+        );
+      return result;
+    },
+    async registerPhone(token, phoneId, pin) {
+      const result = await graph("post", `${phoneId}/register`, token, {
+        messaging_product: "whatsapp",
+        pin,
+      });
+      if (result?.success !== true)
+        fail(
+          502,
+          "META_REGISTER_FAILED",
+          "Meta no pudo re-registrar el número para activar el nombre aprobado.",
+        );
+      return result;
     },
   };
 }
@@ -1683,6 +1736,96 @@ function installOnboardingRoutes(app, { config, db, http, authenticate, logger }
           ...JSON.parse(decryptToken(row.encrypted_content, config.encryptionKey)),
           at: row.occurred_at,
         })),
+      });
+    }),
+  );
+  async function connectedCompanyForDisplayName(req, companyId) {
+    const ownerId = await owned(req, companyId);
+    const company = await db.companies.findOne({ company_id: companyId, owner_id: ownerId });
+    if (
+      !company?.whatsapp_phone_id ||
+      !company.whatsapp_token_oficial ||
+      company.connection_state !== "CONNECTED"
+    )
+      fail(409, "NUMBER_DISCONNECTED", "Conecta primero el número de tu negocio.");
+    return {
+      company,
+      token: decryptToken(company.whatsapp_token_oficial, config.encryptionKey),
+    };
+  }
+  app.get(
+    "/api/whatsapp/display-name/:companyId",
+    wrap(async (req, res) => {
+      const { company, token } = await connectedCompanyForDisplayName(req, req.params.companyId);
+      const info = await meta.displayName(token, company.whatsapp_phone_id);
+      if (info.verifiedName)
+        await db.onboarding.updateVerifiedName(
+          company.company_id,
+          company.whatsapp_phone_id,
+          info.verifiedName,
+        );
+      res.json(info);
+    }),
+  );
+  app.post(
+    "/api/whatsapp/display-name/:companyId",
+    wrap(async (req, res) => {
+      const rawName = typeof req.body?.displayName === "string" ? req.body.displayName.trim() : "";
+      if (
+        rawName.length < 3 ||
+        rawName.length > 100 ||
+        /[\r\n\t]/.test(rawName) ||
+        /^https?:\/\//i.test(rawName)
+      )
+        fail(
+          400,
+          "INVALID_DISPLAY_NAME",
+          "Escribe un nombre visible válido de entre 3 y 100 caracteres (sin enlaces ni saltos de línea).",
+        );
+      const { company, token } = await connectedCompanyForDisplayName(req, req.params.companyId);
+      await meta.requestDisplayName(token, company.whatsapp_phone_id, rawName);
+      const info = await meta.displayName(token, company.whatsapp_phone_id);
+      if (info.verifiedName)
+        await db.onboarding.updateVerifiedName(
+          company.company_id,
+          company.whatsapp_phone_id,
+          info.verifiedName,
+        );
+      res.status(202).json({
+        submitted: true,
+        ...info,
+        message:
+          info.newNameStatus === "APPROVED" || info.verifiedName === rawName
+            ? `Meta aprobó «${rawName}». Ahora re-registra el número con tu PIN de 6 dígitos para que aparezca en WhatsApp.`
+            : `Solicitud enviada a Meta para cambiar el nombre visible a «${rawName}». Cuando Meta lo apruebe, re-registra el número con tu PIN de 6 dígitos.`,
+      });
+    }),
+  );
+  app.post(
+    "/api/whatsapp/display-name/:companyId/register",
+    wrap(async (req, res) => {
+      const pin = typeof req.body?.pin === "string" ? req.body.pin.trim() : "";
+      if (!/^\d{6}$/.test(pin))
+        fail(
+          400,
+          "INVALID_PIN",
+          "Introduce el PIN de verificación en dos pasos de exactamente 6 dígitos.",
+        );
+      const { company, token } = await connectedCompanyForDisplayName(req, req.params.companyId);
+      await meta.registerPhone(token, company.whatsapp_phone_id, pin);
+      const info = await meta.displayName(token, company.whatsapp_phone_id);
+      if (info.verifiedName)
+        await db.onboarding.updateVerifiedName(
+          company.company_id,
+          company.whatsapp_phone_id,
+          info.verifiedName,
+        );
+      res.json({
+        registered: true,
+        ...info,
+        message: info.verifiedName
+          ? `Número re-registrado. El nombre visible activo en WhatsApp es «${info.verifiedName}».`
+          : "Número re-registrado en Meta. El nombre aprobado quedará activo en WhatsApp.",
       });
     }),
   );
