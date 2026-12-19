@@ -1291,8 +1291,8 @@ test("tolera cálculos válidos, rechaza precios inventados y responde preguntas
     { error() {}, warn() {} },
   );
   const prices = await allDown({ text: "Que precios tienen los servicios" });
-  assert.match(prices.text, /Plan Chatbot IA.*\$700 MXN/);
-  assert.match(prices.text, /Plan Completo.*\$899 MXN/);
+  assert.match(prices.text, /Plan Chatbot IA.*\$700 MXN \/ \$35 USD/);
+  assert.match(prices.text, /Plan Completo.*\$899 MXN \/ \$45 USD/);
   const includes = await allDown({
     text: "Que incluyen ?",
     recent: [
@@ -1382,8 +1382,8 @@ test("CodescIA: 4 fases de demo interactiva, cualquier negocio sin secuestros de
   assert.match(roleplayPrices.text, /\$180 MXN/);
   assert.match(roleplayPrices.text, /\$650 MXN/);
   assert.match(seenPrompts[0].system, /Eres CodescIA/);
-  assert.match(seenPrompts[0].system, /\$700 MXN\/mes/);
-  assert.match(seenPrompts[0].system, /\$899 MXN\/mes/);
+  assert.match(seenPrompts[0].system, /\$700 MXN \/ \$35 USD/);
+  assert.match(seenPrompts[0].system, /\$899 MXN \/ \$45 USD/);
 
   const roleplayTotal = await answer({
     text: "¿Cuánto sería?",
