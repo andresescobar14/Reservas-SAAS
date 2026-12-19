@@ -1424,6 +1424,71 @@ test("CodescIA: 4 fases de demo interactiva, cualquier negocio sin secuestros de
   assert.match(closed.text, /Andrés revisará tu caso/);
 });
 
+test("dominio experto universal: responde preguntas técnicas post-demo, precios de productos en USD y demos largas sin secuestros", async () => {
+  const seen = [];
+  const answer = createAssistantAnswer(
+    { apiKey: "test-key", models: testModels },
+    async (_url, request) => {
+      const body = JSON.parse(request.body);
+      const userMsg = lastUserText(body);
+      seen.push({ system: systemPrompt(body), userMsg });
+      if (/compresor/i.test(userMsg) && /bueno/i.test(userMsg)) {
+        return providerReply(
+          "Un compresor remanufacturado de buena calidad rinde muy bien si fue reconstruido con sellos, válvulas y baleros nuevos, ofreciendo gran relación costo-beneficio.\n\nLo clave para que dure años es hacer barrido del sistema, cambiar filtro deshidratador y usar el aceite exacto del fabricante.",
+        );
+      }
+      if (/compresor/i.test(userMsg) && /d[oó]lares/i.test(userMsg)) {
+        return providerReply(
+          "Como referencia de mercado, un compresor automotriz remanufacturado suele rondar entre *$120 y $220 USD* según el vehículo, y uno nuevo OEM entre *$280 y $480 USD*.",
+        );
+      }
+      if (/pago m[oó]vil/i.test(userMsg)) {
+        return providerReply(
+          "En ClimaAuto sí recibimos pago móvil y transferencia. ¿Deseas que te apartemos el compresor?",
+        );
+      }
+      return providerReply("Con gusto te ayudo.");
+    },
+    { error() {}, warn() {}, info() {} },
+    async () => Response.json({ promedio: 100 }),
+  );
+
+  // Caso real (IMG_2795): pregunta técnica justo después de "--- Fin de la demo ---" llega al modelo con instrucciones de experto universal.
+  const postDemoHistory = [
+    { role: "user", text: "Tengo un negocio de aire acondicionado automotriz llamado ClimaAuto" },
+    { role: "model", text: "En ClimaAuto tenemos (datos de muestra): compresor remanufacturado con 6 meses de garantía." },
+    { role: "user", text: "Listo, gracias" },
+    { role: "model", text: "--- Fin de la demo --- ¿Qué te pareció? Así atendería a tus clientes 24/7." },
+  ];
+  const technical = await answer({ text: "Qué tan bueno es ese compresor ?", recent: postDemoHistory });
+  assert.match(technical.text, /compresor remanufacturado/i);
+  assert.match(technical.text, /filtro deshidratador/i);
+  assert.equal(technical.reason, undefined);
+  assert.match(seen[0].system, /DOMINIO EXPERTO UNIVERSAL/);
+  assert.match(seen[0].system, /no tengo datos técnicos de muestra/i);
+
+  // Pregunta de precio de un producto en dólares fuera de roleplay NO se secuestra con tasa BCV de Codesc.
+  const productUsd = await answer({ text: "¿Cuánto cuesta un compresor en dólares?", recent: [] });
+  assert.match(productUsd.text, /\$120 y \$220 USD/);
+  assert.doesNotMatch(productUsd.text, /Plan Chatbot IA|Tasa BCV|comprobante/);
+
+  // Simulación larga (4 turnos después de "datos de muestra") mantiene roleplay activo sin secuestro BCV.
+  const longDemoHistory = [
+    { role: "user", text: "Tengo un taller de climatización llamado ClimaAuto" },
+    { role: "model", text: "En ClimaAuto tenemos (datos de muestra): compresor remanufacturado $3,500 MXN y carga de gas $650 MXN." },
+    { role: "user", text: "¿Incluye vacío del sistema?" },
+    { role: "model", text: "Sí, la carga incluye prueba de fugas y vacío previo." },
+    { role: "user", text: "¿Y el compresor qué garantía tiene?" },
+    { role: "model", text: "Cuenta con 6 meses de garantía cambiando filtro y haciendo barrido." },
+    { role: "user", text: "¿Cuánto tarda la instalación?" },
+    { role: "model", text: "Aproximadamente 3 horas con prueba de presión y enfriamiento." },
+  ];
+  const lateMobile = await answer({ text: "¿Aceptan pago móvil?", recent: longDemoHistory });
+  assert.match(lateMobile.text, /ClimaAuto/);
+  assert.doesNotMatch(lateMobile.text, /Tasa BCV|Plan Chatbot IA/);
+  assert.equal(seen.length, 3);
+});
+
 test("notas de voz (type: audio): transcribe con modelo de audio, respalda si falla, inyecta [Nota de voz] y guarda en historial", async (t) => {
   const assistant = {
     companyId: A,
