@@ -11,6 +11,7 @@ const {
   readAssistantConfig,
   runAssistantJob,
   sendTypingIndicator,
+  sendLocationPin,
   loadAssistantImage,
   loadAssistantAudio,
 } = require("../reservation-assistant");
@@ -1487,6 +1488,159 @@ test("dominio experto universal: responde preguntas técnicas post-demo, precios
   assert.match(lateMobile.text, /ClimaAuto/);
   assert.doesNotMatch(lateMobile.text, /Tasa BCV|Plan Chatbot IA/);
   assert.equal(seen.length, 3);
+});
+
+test("ubicaciones GPS de Google Maps: genera enlace, envía pin nativo de WhatsApp y lee pines entrantes", async (t) => {
+  const seenPrompts = [];
+  const answer = createAssistantAnswer(
+    { apiKey: "test-key", models: testModels },
+    async (_url, request) => {
+      const body = JSON.parse(request.body);
+      seenPrompts.push(systemPrompt(body));
+      const userMsg = lastUserText(body);
+      if (/ubicación|gps|mapa/i.test(userMsg) && /enlace/i.test(userMsg)) {
+        return providerReply(
+          "Estamos en Av. Paseo de la Reforma 222, CDMX: https://www.google.com/maps/search/?api=1&query=19.4285,-99.1628",
+        );
+      }
+      if (/coordenadas inv[aá]lidas/i.test(userMsg)) {
+        return gatewayRaw(
+          JSON.stringify({
+            action: "reply",
+            text: "Dirección de ejemplo en el centro.",
+            plan: "none",
+            method: "none",
+            location: { latitude: 999, longitude: -99.1332, name: "Inválido", address: "N/A" },
+          }),
+        );
+      }
+      return gatewayRaw(
+        JSON.stringify({
+          action: "reply",
+          text: "Aquí tienes nuestra ubicación de muestra en *ClimaAuto Caracas* (Av. Francisco de Miranda, Chacao). En tu cuenta irá el pin GPS real de tu negocio.",
+          plan: "none",
+          method: "none",
+          location: {
+            latitude: 10.491016,
+            longitude: -66.853118,
+            name: "ClimaAuto Caracas",
+            address: "Av. Francisco de Miranda, Chacao, Caracas",
+          },
+        }),
+      );
+    },
+    { error() {}, warn() {}, info() {} },
+  );
+
+  // 1) JSON estructurado con location agrega enlace de Google Maps y conserva el pin validado.
+  const structured = await answer({ text: "Mándame la ubicación GPS del negocio" });
+  assert.deepEqual(structured.location, {
+    latitude: 10.491016,
+    longitude: -66.853118,
+    name: "ClimaAuto Caracas",
+    address: "Av. Francisco de Miranda, Chacao, Caracas",
+  });
+  assert.match(structured.text, /https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=10\.491016,-66\.853118/);
+  assert.match(seenPrompts[0], /"location"/);
+
+  // 2) Enlace de Google Maps en el texto sin campo location extrae coordenadas y no duplica el enlace.
+  const fromLink = await answer({ text: "Pásame la ubicación con enlace" });
+  assert.deepEqual(fromLink.location, {
+    latitude: 19.4285,
+    longitude: -99.1628,
+    name: "Ubicación GPS",
+    address: "",
+  });
+  assert.equal(fromLink.text.match(/google\.com\/maps/g)?.length, 1);
+
+  // 3) Coordenadas inválidas se descartan sin romper el mensaje de texto.
+  const invalid = await answer({ text: "Prueba coordenadas inválidas" });
+  assert.equal(invalid.location, undefined);
+  assert.equal(invalid.text, "Dirección de ejemplo en el centro.");
+
+  // 4) Flujo completo en runAssistantJob envía texto con enlace Google Maps + pin nativo type:"location" a Meta.
+  const assistant = {
+    companyId: A,
+    phoneId: NUMBER,
+    businessPhone: "584229999999",
+    apiKey: "test-key",
+    siteUrl: "https://reservas-codesc.app",
+    models: testModels,
+  };
+  const f = await fixture(t, assistant);
+  await f.db.chat.capture([
+    f.inbound({ messageId: "wamid.gps1", body: "¿Dónde están ubicados? Mándame el GPS", autoReply: true }),
+  ]);
+  const processed = await runAssistantJob({
+    db: f.db,
+    answer,
+    send: (reserved, text) =>
+      sendChatReply({
+        db: f.db,
+        config: f.config,
+        http: f.http,
+        HttpError,
+        logger: { error() {} },
+        decryptToken,
+        reserved,
+        text,
+      }),
+    sendLocation: (reserved, location) =>
+      sendLocationPin({
+        config: f.config,
+        http: f.http,
+        decryptToken,
+        reserved,
+        location,
+      }),
+    logger: { error() {}, info() {}, warn() {} },
+  });
+  assert.equal(processed, true);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[0].body.type, "text");
+  assert.match(f.calls[0].body.text.body, /google\.com\/maps\/search\/\?api=1&query=10\.491016,-66\.853118/);
+  assert.equal(f.calls[1].body.type, "location");
+  assert.deepEqual(f.calls[1].body.location, {
+    latitude: 10.491016,
+    longitude: -66.853118,
+    name: "ClimaAuto Caracas",
+    address: "Av. Francisco de Miranda, Chacao, Caracas",
+  });
+
+  // 5) Webhook entrante con pin GPS de WhatsApp (type: "location") activa autoReply con enlace legible.
+  const incomingEvents = extractChatEvents({
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        changes: [
+          {
+            field: "messages",
+            value: {
+              metadata: { phone_number_id: NUMBER },
+              contacts: [{ wa_id: PHONE, profile: { name: "Ana" } }],
+              messages: [
+                {
+                  id: "wamid.inloc1",
+                  from: PHONE,
+                  timestamp: String(Math.floor(Date.now() / 1000)),
+                  type: "location",
+                  location: {
+                    latitude: 10.5061,
+                    longitude: -66.9146,
+                    name: "Plaza Bolívar",
+                    address: "Centro, Caracas",
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(incomingEvents.length, 1);
+  assert.equal(incomingEvents[0].autoReply, true);
+  assert.match(incomingEvents[0].body, /^\[Ubicación GPS\]: Plaza Bolívar — Centro, Caracas — https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=10\.5061,-66\.9146$/);
 });
 
 test("notas de voz (type: audio): transcribe con modelo de audio, respalda si falla, inyecta [Nota de voz] y guarda en historial", async (t) => {

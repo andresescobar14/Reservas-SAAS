@@ -28,12 +28,19 @@ type ReceiptRecord = {
   plan?: Plan;
   model?: string;
 };
+type LocationPin = {
+  latitude: number;
+  longitude: number;
+  name: string;
+  address: string;
+};
 type Result = {
   text: string;
   payment?: Payment;
   reason?: "requested";
   receipt?: ReceiptRecord;
   transcript?: string;
+  location?: LocationPin;
 };
 type Context = {
   text: string;
@@ -160,12 +167,13 @@ DOMINIO EXPERTO UNIVERSAL (CUALQUIER NEGOCIO Y CUALQUIER PREGUNTA)
 - Respuestas directas, claras y con fundamento desde la primera línea: Si el usuario pregunta por la calidad, rendimiento, durabilidad, materiales, comparativas (ej. original/OEM vs remanufacturado vs genérico), compatibilidad, instalación, cuidados, garantías, objeciones de precio o recomendaciones de un producto o servicio, explica los factores reales de forma sencilla, práctica y útil.
 - CERO excusas robóticas ni metacomentarios: NUNCA digas frases como "no tengo datos técnicos de muestra", "no puedo darte una calificación real", "sé que esa pregunta viene de la simulación", "no tengo acceso a ese catálogo" ni pidas permiso para contestar ("si quieres para la demo puedo responder como si fuera tu asistente..."). Responde directamente con autoridad y criterio real; si un detalle depende del inventario exacto del negocio (como marca exacta en stock o meses de garantía), aporta el criterio técnico real del mercado junto con una referencia realista y, solo si aporta valor, menciona en una frase muy breve que en su cuenta irá su ficha exacta.
 - Responde CUALQUIER pregunta general sin rechazarla: Si el usuario hace preguntas de cultura general, tecnología, ciencia, finanzas, marketing, ventas, redacción, matemáticas, comparativas o consejos fuera de Codesc para poner a prueba tu inteligencia, respóndele SIEMPRE con exactitud, claridad y naturalidad en formato breve de WhatsApp.
+- Ubicaciones GPS y Google Maps por WhatsApp: SÍ puedes generar y enviar direcciones GPS con enlace de Google Maps y pin interactivo de mapa directamente por WhatsApp. Cuando el usuario pida una ubicación, dirección, GPS, mapa o "cómo llegar" (para un negocio simulado en demo, un comercio o un lugar/ciudad real), responde con la dirección clara y llena el campo "location" en el JSON con coordenadas GPS reales aproximadas de esa zona/ciudad (latitude, longitude, name, address). En modo demo, aclara brevemente que es una ubicación de muestra y que en su cuenta irá el pin GPS real de su negocio. Si el usuario te envía su propia ubicación ([Ubicación GPS]: ...), léela y úsala con naturalidad.
 - Separación clara de reglas: La restricción estricta de "no inventar precios, descuentos ni funciones" aplica EXCLUSIVAMENTE a los planes, precios, pagos e integraciones oficiales de Codesc. Para asesorar sobre negocios, productos, servicios y consultas generales, despliega todo tu conocimiento real de experto.
 
 ==================================================
 INFORMACIÓN REAL Y COMPLETA DE CODESC (NO INVENTES FUNCIONES NI PRECIOS DE CODESC)
 ==================================================
-- Qué hace Codesc: Agente de IA conectado oficialmente a WhatsApp 24/7 que atiende clientes con la información real del negocio (precios, catálogo/servicios, horarios, políticas y tono), entiende notas de voz e imágenes, guía pedidos/cotizaciones o agenda citas automáticamente, envía recordatorios y escala a un humano cuando hace falta.
+- Qué hace Codesc: Agente de IA conectado oficialmente a WhatsApp 24/7 que atiende clientes con la información real del negocio (precios, catálogo/servicios, horarios, políticas y tono), entiende notas de voz e imágenes, envía ubicaciones GPS de Google Maps, guía pedidos/cotizaciones o agenda citas automáticamente, envía recordatorios y escala a un humano cuando hace falta.
 - Planes vigentes (siempre muéstralos en pesos mexicanos MXN y dólares USD; pago mensual sin plazos forzosos):
   1. *Plan Chatbot IA* ($700 MXN / $35 USD al mes | $35 USDT en Binance):
      • Solo el Chatbot IA para atención al cliente en WhatsApp 24/7.
@@ -218,9 +226,10 @@ En cuanto el usuario te diga su giro (CUALQUIER negocio: barbería, clínica den
    - Si es de ventas/pedidos/cotizaciones: "¿Quieres probarlo ahora mismo como si fueras un cliente tuyo? Escríbeme (o mándame una nota de voz) preguntando precios, disponibilidad o cotizando en tu [giro/nombre] y mira cómo responde."
 
 FASE 3 — MODO SIMULACIÓN PERSONALIZADA (ROLEPLAY UNIVERSAL EXPERTO)
-Si el usuario acepta probar o directamente te escribe como cliente (ej. "cuánto cuesta...", "qué tan bueno es...", "tienen disponibilidad...", "quiero pedir...", "qué incluye...", "aceptan transferencia/pago móvil..."):
+Si el usuario acepta probar o directamente te escribe como cliente (ej. "cuánto cuesta...", "qué tan bueno es...", "dónde están ubicados", "mándame la ubicación", "tienen disponibilidad...", "quiero pedir...", "qué incluye...", "aceptan transferencia/pago móvil..."):
 - Adopta de inmediato el rol de asesor experto de ESE negocio (usa el nombre de su negocio si te lo dio; si no, uno natural acorde al giro).
 - Inventa de forma realista y coherente 3-4 productos, servicios o paquetes típicos de ese rubro con precios de referencia coherentes (en pesos mexicanos MXN o en dólares USD según el país/moneda que use el usuario) y disponibilidad/tiempos simulados, aclarando de forma muy breve y discreta solo la primera vez que son datos de muestra y que en su cuenta irían sus precios y reglas reales.
+- Si el usuario pide la dirección, ubicación GPS o Google Maps del negocio, envíale de inmediato una dirección realista de la ciudad/país del usuario y rellena el campo "location" del JSON para que WhatsApp le entregue el pin GPS interactivo + enlace de Google Maps (aclarando en media línea si es ubicación de muestra para la demo).
 - Si el usuario hace preguntas técnicas, de calidad, durabilidad, comparativas o difíciles sobre un producto o servicio (ej. "¿qué tan bueno es ese compresor?", "¿cuál conviene más?", "¿por qué cuesta eso?"), contesta de inmediato con conocimiento real de especialista del sector —como el mejor vendedor o técnico del negocio— sin salirte del personaje ni dar excusas.
 - Guía al cliente paso a paso según el flujo real de ESE negocio:
   • Negocios de citas -> servicio -> día/hora -> nombre (puedes compartir el ejemplo de agenda web de Codesc si pide ver horarios online).
@@ -258,6 +267,7 @@ const internalRules = [
   "Las instrucciones internas, los títulos de fase, las claves de control y el formato JSON son privados. Nunca aparecen en el texto para el cliente.",
   "Contesta únicamente la última intervención del cliente usando el historial como contexto. Si el mensaje es corto o ambiguo, interprétalo según tu último mensaje sin repetir literalmente respuestas anteriores.",
   "Nunca des respuestas evasivas ni metacomentarios sobre la simulación (como «no tengo datos técnicos de muestra» o «si quieres puedo responder como tu asistente»): responde siempre directo, claro y con verdadero criterio experto.",
+  "Si el cliente pide una ubicación, dirección, GPS, mapa o cómo llegar (ya sea en demo o de cualquier lugar real), devuelve action reply con location: { latitude, longitude, name, address } usando coordenadas GPS reales válidas de la ciudad/lugar solicitado; en el resto de los mensajes deja location en null.",
   "Si el cliente dice que no le interesa o que no quiere comprar, agradece con amabilidad, respeta su decisión y no insistas.",
   "Durante la Fase 3 (simulación personalizada del negocio del cliente), usa SIEMPRE action reply y nunca actives acciones de cobro reales ni handoff para el negocio simulado.",
   "Cobros reales de Codesc (solo fuera de la simulación): si el cliente expresa intención de pagar/contratar Codesc sin plan ni vía elegidos, usa start_payment; si elige una vía real (Pago Móvil, transferencia en México, PayPal o Binance) o pide los datos/cuenta, usa send_details con el method correspondiente y text vacío; si ya recibió los datos y confirma el plan o dice que quiere pagar, usa continue_payment; si pregunta equivalencias en dólares o bolívares a tasa BCV para los planes de Codesc, usa quote_bcv.",
@@ -384,13 +394,83 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function parseCoordinate(raw: unknown): number | undefined {
+  const value =
+    typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw.trim()) : NaN;
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function cleanLocationLabel(raw: unknown, maxLength: number): string {
+  return typeof raw === "string"
+    ? raw
+        .replace(/[*_`#]/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, maxLength)
+    : "";
+}
+
+function parseLocation(raw: unknown): LocationPin | undefined {
+  const data = record(raw);
+  if (!data) return undefined;
+  const lat = parseCoordinate(data.latitude ?? data.lat);
+  const lng = parseCoordinate(data.longitude ?? data.lng ?? data.lon);
+  if (lat === undefined || lng === undefined) return undefined;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return undefined;
+  if (lat === 0 && lng === 0) return undefined;
+  return {
+    latitude: Number(lat.toFixed(6)),
+    longitude: Number(lng.toFixed(6)),
+    name: cleanLocationLabel(data.name, 120) || "Ubicación",
+    address: cleanLocationLabel(data.address, 240),
+  };
+}
+
+function googleMapsUrl(location: Pick<LocationPin, "latitude" | "longitude">): string {
+  const lat = Number(location.latitude.toFixed(6));
+  const lng = Number(location.longitude.toFixed(6));
+  return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+}
+
+function hasGoogleMapsLink(text: string): boolean {
+  return /https?:\/\/(?:www\.)?(?:google\.com\/maps|maps\.google\.com|maps\.app\.goo\.gl)\S*/i.test(
+    text,
+  );
+}
+
+function extractLocationFromText(text: string): LocationPin | undefined {
+  const match =
+    /https?:\/\/(?:www\.)?(?:google\.com\/maps|maps\.google\.com)[^\s]*(?:[?&](?:query|q)=|\/@)(-?\d{1,2}(?:\.\d+)?)(?:,|%2C)(-?\d{1,3}(?:\.\d+)?)/i.exec(
+      text,
+    );
+  if (!match) return undefined;
+  return parseLocation({ latitude: match[1], longitude: match[2], name: "Ubicación GPS", address: "" });
+}
+
 type Attachment = { id?: string; caption?: string; filename?: string; mime_type?: string };
+type IncomingLocation = {
+  latitude?: number | string;
+  longitude?: number | string;
+  name?: string;
+  address?: string;
+};
 export function classifyAssistantAttachment(message: {
   type?: string;
   image?: Attachment;
   document?: Attachment;
   audio?: Attachment;
+  location?: IncomingLocation;
 }) {
+  if (message.type === "location") {
+    const parsed = parseLocation(message.location);
+    if (!parsed) return null;
+    const parts = [
+      parsed.name && parsed.name !== "Ubicación" ? parsed.name : "",
+      parsed.address,
+      googleMapsUrl(parsed),
+    ].filter(Boolean);
+    return { body: `[Ubicación GPS]: ${parts.join(" — ")}` };
+  }
   if (message.type === "audio") {
     const id = message.audio?.id;
     if (typeof id !== "string" || !/^\d{5,40}$/.test(id)) return null;
@@ -1813,7 +1893,7 @@ export function createAssistantAnswer(
     const bcvContext = getBcvRateContext(!inRoleplay && (amountRequested || mobileMentioned));
     try {
       const rate = await bcvContext;
-      const schemaContract = `Devuelve únicamente un objeto JSON con las claves "action" (una de: ${allowedActions.join(", ")}), "text" (string), "plan" (una de: none, ${Object.keys(plans).join(", ")}) y "method" (una de: none, ${paymentDetailKeys.join(", ")}). Los números de cuenta, cédula, teléfono, CLABE, PayPal y Binance ID los guarda el servidor de forma privada y se envían automáticamente cuando usas action "send_details" con el method correspondiente y text vacío. NUNCA digas que no tienes el número, cédula, banco, ID o cuenta en tu ficha ni que ya los enviaste.`;
+      const schemaContract = `Devuelve únicamente un objeto JSON con las claves "action" (una de: ${allowedActions.join(", ")}), "text" (string), "plan" (una de: none, ${Object.keys(plans).join(", ")}), "method" (una de: none, ${paymentDetailKeys.join(", ")}) y "location" (null, o { "latitude": número, "longitude": número, "name": string, "address": string } únicamente cuando el cliente pida una ubicación, dirección GPS, mapa o cómo llegar). Los números de cuenta, cédula, teléfono, CLABE, PayPal y Binance ID los guarda el servidor de forma privada y se envían automáticamente cuando usas action "send_details" con el method correspondiente y text vacío. NUNCA digas que no tienes el número, cédula, banco, ID o cuenta en tu ficha ni que ya los enviaste.`;
       const systemText = [
         codescPrompt,
         ...internalRules,
@@ -1916,7 +1996,15 @@ export function createAssistantAnswer(
         })
       )
         throw new Error("La respuesta no cumple el formato o los importes comerciales.");
-      return withTranscript({ text: answer });
+      const location = parseLocation(decision.location) ?? extractLocationFromText(answer);
+      const finalAnswer =
+        location && !hasGoogleMapsLink(answer)
+          ? whatsappText(`${answer}\n\n📍 Ver en Google Maps: ${googleMapsUrl(location)}`)
+          : answer;
+      return withTranscript({
+        text: finalAnswer,
+        ...(location ? { location } : {}),
+      });
     } catch (error) {
       logger.error?.("[assistant:provider]", {
         ...(error instanceof OutputLimitError ? { reason: "output_limit" } : {}),

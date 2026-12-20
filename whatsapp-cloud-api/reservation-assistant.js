@@ -330,6 +330,7 @@ async function runAssistantJob({
   db,
   answer,
   send,
+  sendLocation,
   typing,
   loadImage,
   loadAudio,
@@ -403,6 +404,16 @@ async function runAssistantJob({
       );
       if (!reserved.skipped && !reserved.replayed) {
         await send(reserved, result.text);
+        if (result.location && sendLocation) {
+          try {
+            await sendLocation(reserved, result.location);
+          } catch (error) {
+            logger.error?.("[assistant:location] No se pudo enviar el pin GPS.", {
+              companyId: job.company_id,
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
         state = "sent";
       }
     }
@@ -587,6 +598,34 @@ function loadAssistantAudio({ config, http, decryptToken, job, recipient, mediaI
   });
 }
 
+async function sendLocationPin({ config, http, decryptToken, reserved, location }) {
+  const { company, phone } = reserved;
+  const token = decryptToken(company.whatsapp_token_oficial, config.encryptionKey);
+  const payload = {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: phone,
+    type: "location",
+    location: {
+      latitude: location.latitude,
+      longitude: location.longitude,
+      ...(location.name ? { name: location.name } : {}),
+      ...(location.address ? { address: location.address } : {}),
+    },
+  };
+  await http.post(
+    `https://graph.facebook.com/${config.graphVersion}/${company.whatsapp_phone_id}/messages`,
+    payload,
+    {
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      timeout: 12000,
+      maxRedirects: 0,
+      maxBodyLength: 16384,
+      maxContentLength: 65536,
+    },
+  );
+}
+
 module.exports = {
   classifyAssistantAttachment,
   readAssistantConfig,
@@ -594,6 +633,7 @@ module.exports = {
   createAssistantAnswer,
   runAssistantJob,
   sendTypingIndicator,
+  sendLocationPin,
   loadAssistantImage,
   loadAssistantAudio,
   startAssistantWorker,

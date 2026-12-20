@@ -14,6 +14,7 @@ const {
   createAssistantStore,
   createAssistantAnswer,
   sendTypingIndicator,
+  sendLocationPin,
   loadAssistantImage,
   loadAssistantAudio,
   startAssistantWorker,
@@ -2874,6 +2875,14 @@ async function startServer() {
             decryptToken,
             reserved,
             text,
+          }),
+        sendLocation: (reserved, location) =>
+          sendLocationPin({
+            config,
+            http: axios,
+            decryptToken,
+            reserved,
+            location,
           }),
         logger: console,
       })
